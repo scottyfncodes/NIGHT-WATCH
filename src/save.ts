@@ -1,4 +1,4 @@
-import { UPGRADES, UpgradeId, PAINT_COLORS, LEVELS } from './config';
+import { UPGRADES, UpgradeId, PAINT_COLORS, LEVELS, PostId } from './config';
 
 export interface Settings {
   volume: number; // 0..1
@@ -8,7 +8,11 @@ export interface Settings {
   invertY: boolean;
   quality: 'low' | 'medium' | 'high';
   hints: boolean;
+  brightness: number; // 1 = as designed
 }
+
+/** Best result on one level, whenever it was played. */
+export interface LevelRecord { stars: number; best: number }
 
 export interface SaveData {
   version: 1;
@@ -19,6 +23,9 @@ export interface SaveData {
   bestNight: number;
   totalDeterred: number;
   seenIntro: boolean;
+  records: Partial<Record<PostId, LevelRecord>>;
+  daily: { date: string; best: number; cleared: boolean };
+  endless: { best: number; wave: number };
   settings: Settings;
 }
 
@@ -38,6 +45,9 @@ export function defaultSave(): SaveData {
     bestNight: 0,
     totalDeterred: 0,
     seenIntro: false,
+    records: {},
+    daily: { date: '', best: 0, cleared: false },
+    endless: { best: 0, wave: 0 },
     settings: {
       volume: 0.85,
       ambience: 0.8,
@@ -46,6 +56,7 @@ export function defaultSave(): SaveData {
       invertY: false,
       quality: isMobile() ? 'medium' : 'high',
       hints: true,
+      brightness: 1,
     },
   };
 }
@@ -57,7 +68,8 @@ export function loadSave(storage: Pick<Storage, 'getItem'> | null = safeStorage(
     const raw = storage.getItem(KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw);
-    return { ...base, ...parsed, settings: { ...base.settings, ...(parsed.settings || {}) }, upgrades: { ...(parsed.upgrades || {}) } };
+    return { ...base, ...parsed, settings: { ...base.settings, ...(parsed.settings || {}) }, upgrades: { ...(parsed.upgrades || {}) },
+      records: { ...(parsed.records || {}) }, daily: { ...base.daily, ...(parsed.daily || {}) }, endless: { ...base.endless, ...(parsed.endless || {}) } };
   } catch {
     return base;
   }
@@ -143,6 +155,8 @@ export interface Loadout {
   freezeTime: number;
   hotdog: boolean;
   pots: number;
+  snakes: number; // snake cans per wave
+  rockets: number; // bottle rockets per night
   paint: number;
 }
 
@@ -186,6 +200,8 @@ export function computeLoadout(save: SaveData): Loadout {
     freezeTime: L('maglite') >= 2 ? 1.1 : 0.55,
     hotdog: L('hotdog') > 0,
     pots: L('pots') > 0 ? 2 : 0,
+    snakes: L('snakecan'),
+    rockets: L('rockets') * 2,
     paint: paint.hex,
   };
 }

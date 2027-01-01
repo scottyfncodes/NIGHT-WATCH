@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { rimLight } from '../raccoon/model';
 import { rng, pineStrawTexture, clearingTexture, barkTexture, glowTexture, moonTexture, grassTexture } from '../textures';
 
 export interface TreeCollider { x: number; z: number; r: number }
+
+/** The strip the truck drove in on. */
+const onRoad = (x: number, z: number) => Math.abs(x - 1.2) < 2.9 && z < -9.6 && z > -32;
 
 /** Colour a geometry with a flat vertex colour (for merging differently coloured parts). */
 export function tint(geo: THREE.BufferGeometry, color: number, jitter = 0, seed = 1): THREE.BufferGeometry {
@@ -101,6 +105,16 @@ export class Environment {
   private fireflyBase: Float32Array;
   fog: THREE.FogExp2;
   dayMix = 0;
+  /** Rain clouds: no moon, no stars, no fireflies, wet ground. */
+  storm = false;
+  /** 0..1 extra light over the whole camp (lightning is cold, a bottle rocket is warm). */
+  flash = 0;
+  flare = 0;
+  private groundMat: THREE.MeshStandardMaterial;
+  /** Everything standing where the dirt road goes, so level 5 can clear it and the others keep their forest. */
+  private inRoad: { mesh: THREE.InstancedMesh; index: number; matrix: THREE.Matrix4 }[] = [];
+  private allTrees: TreeCollider[] = [];
+  private allCover: { x: number; z: number }[] = [];
 
   constructor(scene: THREE.Scene, quality: 'low' | 'medium' | 'high') {
     scene.add(this.group);
@@ -171,10 +185,8 @@ export class Environment {
 
     // Ground
     const groundTex = pineStrawTexture();
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(240, 240, 1, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, color: 0xb8a690 }),
-    );
+    this.groundMat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, color: 0xb8a690 });
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 240, 1, 1).rotateX(-Math.PI / 2), this.groundMat);
     ground.receiveShadow = true;
     this.group.add(ground);
     const clearing = new THREE.Mesh(
@@ -187,6 +199,8 @@ export class Environment {
 
     this.buildForest(quality);
     this.buildGroundCover(quality);
+    this.allTrees = this.trees;
+    this.allCover = this.cover;
 
     // Fireflies
     {
@@ -204,6 +218,22 @@ export class Environment {
       this.fireflies = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xd8ff6a, size: 0.16, map: glowTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
       this.group.add(this.fireflies);
     }
+  }
+
+  /** Open (or close) the dirt road north of camp. */
+  setRoad(open: boolean) {
+    const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const p of this.inRoad) {
+      p.mesh.setMatrixAt(p.index, open ? hidden : p.matrix);
+      p.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.trees = open ? this.allTrees.filter((t) => !onRoad(t.x, t.z)) : this.allTrees;
+    this.cover = open ? this.allCover.filter((c) => !onRoad(c.x, c.z)) : this.allCover;
+  }
+
+  private plant(mesh: THREE.InstancedMesh, index: number, matrix: THREE.Matrix4, x: number, z: number) {
+    mesh.setMatrixAt(index, matrix);
+    if (onRoad(x, z)) this.inRoad.push({ mesh, index, matrix: matrix.clone() });
   }
 
   private buildForest(quality: string) {
@@ -263,24 +293,24 @@ export class Environment {
         const s = 0.8 + r() * 0.7;
         q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
         m.compose(new THREE.Vector3(t.x, 0, t.z), q, new THREE.Vector3(s, s, s));
-        young.setMatrixAt(yi++, m);
+        this.plant(young, yi++, m, t.x, t.z);
         t.r = 0.2 * s;
         this.cover.push({ x: t.x, z: t.z });
         // short trunk instance hidden inside
         m.compose(new THREE.Vector3(t.x, 0, t.z), q, new THREE.Vector3(0.12 * s, 1.5 * s, 0.12 * s));
-        trunks.setMatrixAt(i, m);
+        this.plant(trunks, i, m, t.x, t.z);
         return;
       }
       const h = 14 + r() * 12;
       const lean = (r() - 0.5) * 0.05;
       q.setFromEuler(new THREE.Euler(lean, r() * 6.28, (r() - 0.5) * 0.05));
       m.compose(new THREE.Vector3(t.x, 0, t.z), q, new THREE.Vector3(t.r, h, t.r));
-      trunks.setMatrixAt(i, m);
+      this.plant(trunks, i, m, t.x, t.z);
       const k = assign[i];
       const cs = 0.9 + r() * 0.6;
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
       m.compose(new THREE.Vector3(t.x, h - 0.6, t.z), q, new THREE.Vector3(cs, cs, cs));
-      crowns[k].setMatrixAt(ci[k]++, m);
+      this.plant(crowns[k], ci[k]++, m, t.x, t.z);
       if (Math.hypot(t.x, t.z) < 40) this.cover.push({ x: t.x, z: t.z });
     });
     trunks.castShadow = true;
@@ -303,7 +333,7 @@ export class Environment {
       const s = 0.8 + r() * 0.9;
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
       m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s * (0.8 + r() * 0.5), s));
-      shrubs[i % 2].setMatrixAt((i / 2) | 0, m);
+      this.plant(shrubs[i % 2], (i / 2) | 0, m, x, z);
       if (Math.hypot(x, z) < 32) this.cover.push({ x, z });
     }
     this.group.add(...shrubs);
@@ -324,7 +354,7 @@ export class Environment {
       const a = r() * 6.28, d = 4 + r() * 35;
       q.setFromEuler(new THREE.Euler(0, r() * 6.28, (r() - 0.5) * 0.1));
       m.compose(v.set(Math.cos(a) * d, 0.04, Math.sin(a) * d - 2), q, s.set(0.6 + r() * 1.2, 1, 1));
-      branches.setMatrixAt(i, m);
+      this.plant(branches, i, m, v.x, v.z);
     }
     // Pine cones
     const coneGeo = new THREE.ConeGeometry(0.05, 0.12, 6).rotateZ(Math.PI / 2);
@@ -343,7 +373,7 @@ export class Environment {
       q.setFromEuler(new THREE.Euler(r(), r() * 6, r()));
       const k = 0.5 + r() * 1.5;
       m.compose(v.set(Math.cos(a) * d, 0.05, Math.sin(a) * d - 2), q, s.set(k, k * 0.6, k));
-      rocks.setMatrixAt(i, m);
+      this.plant(rocks, i, m, v.x, v.z);
     }
     // Exposed roots near big trees
     const rootGeo = new THREE.CylinderGeometry(0.04, 0.12, 1.4, 5).rotateZ(Math.PI / 2 - 0.1).translate(0.7, 0.03, 0);
@@ -354,7 +384,7 @@ export class Environment {
       for (let k = 0; k < 3; k++) {
         q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
         m.compose(v.set(t.x, 0, t.z), q, s.set(1 + r(), 1, 1));
-        roots.setMatrixAt(ri++, m);
+        this.plant(roots, ri++, m, t.x, t.z);
       }
     });
     // Grass tufts (alpha cards, crossed)
@@ -370,7 +400,7 @@ export class Environment {
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
       const k = 0.7 + r() * 0.8;
       m.compose(v.set(Math.cos(a) * d, 0, Math.sin(a) * d - 2), q, s.set(k, k, k));
-      grass.setMatrixAt(i, m);
+      this.plant(grass, i, m, v.x, v.z);
     }
     branches.receiveShadow = rocks.receiveShadow = true;
     this.group.add(branches, cones, rocks, roots, grass);
@@ -388,19 +418,27 @@ export class Environment {
         this.fireflyBase[b + 2] + Math.cos(t * 0.25 + i * 1.3) * 0.8);
     }
     p.needsUpdate = true;
-    (this.fireflies.material as THREE.PointsMaterial).opacity = (0.55 + 0.45 * Math.sin(t * 2.3)) * (1 - dayMix);
+    (this.fireflies.material as THREE.PointsMaterial).opacity = (0.55 + 0.45 * Math.sin(t * 2.3)) * (1 - dayMix) * (this.storm ? 0 : 1);
 
     // dawn
+    const wet = this.storm ? 1 - dayMix : 0;
     this.skyMat.uniforms.day.value = dayMix;
-    const night = new THREE.Color(0x0a1420), dawn = new THREE.Color(0x6a7890);
-    const fc = night.clone().lerp(dawn, dayMix);
-    this.fog.color.copy(fc);
-    this.fog.density = 0.03 - dayMix * 0.014;
-    this.hemi.intensity = 1.05 + dayMix * 1.2;
-    this.hemi.color.setHex(0x5674a6).lerp(new THREE.Color(0xffd6b0), dayMix);
-    this.moonLight.intensity = 1.15 + dayMix * 0.9;
-    this.moonLight.color.setHex(0xa9bde6).lerp(new THREE.Color(0xffb27a), dayMix);
-    (this.stars.material as THREE.PointsMaterial).opacity = 0.9 * (1 - dayMix);
-    (this.moon.material as THREE.SpriteMaterial).opacity = 1 - dayMix * 0.8;
+    this.fog.color.copy(NIGHT).lerp(STORM, wet).lerp(DAWN, dayMix).lerp(BOLT, this.flash * 0.35).lerp(FLARE, this.flare * 0.14);
+    this.fog.density = 0.03 - dayMix * 0.014 + wet * 0.006;
+    this.skyMat.uniforms.horizon.value.setHex(0x1b2a3a).lerp(BOLT, this.flash * 0.6);
+    this.skyMat.uniforms.mid.value.setHex(0x0c1a2c).lerp(BOLT, this.flash * 0.4);
+    this.hemi.intensity = 1.05 + dayMix * 1.2 - wet * 0.2 + this.flash * 5 + this.flare * 2.6;
+    this.hemi.color.setHex(0x5674a6).lerp(FLARE, this.flare * 0.7).lerp(DAWN_SKY, dayMix);
+    this.moonLight.intensity = (1.15 + dayMix * 0.9) * (1 - wet * 0.45) + this.flash * 4 + this.flare * 2;
+    this.moonLight.color.setHex(0xa9bde6).lerp(FLARE, this.flare * 0.7).lerp(DAWN_SUN, dayMix);
+    this.groundMat.roughness = 1 - wet * 0.45;
+    (this.stars.material as THREE.PointsMaterial).opacity = 0.9 * (1 - dayMix) * (this.storm ? 0 : 1);
+    (this.moon.material as THREE.SpriteMaterial).opacity = (1 - dayMix * 0.8) * (this.storm ? 0 : 1);
+    // the critters' moonlit edge fades out as the sun comes up
+    rimLight.value.setHex(0x8fb4e8).multiplyScalar((0.62 - wet * 0.12) * (1 - dayMix) + this.flash * 0.8);
   }
 }
+
+const NIGHT = new THREE.Color(0x0a1420), STORM = new THREE.Color(0x0b1119), DAWN = new THREE.Color(0x6a7890);
+const BOLT = new THREE.Color(0xa8c4f0), FLARE = new THREE.Color(0xffc27a);
+const DAWN_SKY = new THREE.Color(0xffd6b0), DAWN_SUN = new THREE.Color(0xffb27a);

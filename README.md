@@ -29,7 +29,7 @@ You hold your post in the middle of the tent: no walking, just aim and shoot. **
 | Flashlight | F | LIGHT |
 | Use / zip / strap / repair (whatever you're aiming at) | E (hold to tape) | USE (hold to tape) |
 | Switch ammo | Q | AMMO |
-| Hot dog / pots | G / N | 🌭 / 🔔 |
+| Hot dog / pots / bottle rocket | G / N / B | 🌭 / 🔔 / 🎆 |
 | Pause | Esc | ❚❚ |
 
 ## Levels
@@ -42,8 +42,20 @@ Each night puts the kid at a new post with a different view of camp, and brings 
 | 2 | **The Picnic Table**: out in the open next to the cooler; critters spook easier, but Tanks will charge you | **Flying squirrels** glide down from the pines. Tiny, fast, zig-zagging, one hit sends them off |
 | 3 | **The Camper Roof**: the whole camp below you, long shots to the cooler | **Possums** are slow and stubborn and *play dead* on the first hit. Paint doesn't count while they're faking it |
 | 4 | **The Deer Stand**: Dad's ladder stand, high in the big pine | Everything at once |
+| 5 | **Dad's Truck**: on the cab roof in a thunderstorm, headlights on the cooler. Lightning freezes every critter for a second, and you can lean on the horn | **Armadillos**: paint pings off the shell, but it makes them jump. Tag them in mid-air |
 
-After Level 4 the cycle repeats with more raccoons each time around.
+After Level 5 the cycle repeats with more raccoons each time around.
+
+## Camp Log
+
+Reasons to come back, all from the menu:
+
+- **Stars**: one for making it to sunrise, two for saving 45% of the food, three for 75%. Any level you've reached can be replayed (for half pay).
+- **Score**: tags, long shots and deterred critters. Quick tags build a multiplier up to ×5; a stolen snack breaks it. Best scores are kept per level.
+- **Nightly Challenge**: one level and two twists picked from the date, so everyone gets the same one. The first clear of the day pays +80 supplies.
+- **The Endless Night**: on the picnic table with no sunrise. Waves keep growing, the refills run out, and Big Earl drops by every fifth wave.
+
+Add `?unlock` to the address to open every level in the Camp Log for that visit.
 
 ## The night
 
@@ -66,7 +78,7 @@ You lose if the cooler is emptied, or if your **nerve** maxes out (raccoons in t
 - **The cooler**: food meter, a lid that animates and gets left open, and a bungee strap that slows raccoons down. The food inside disappears item by item.
 - **Environment**: lanterns light raccoons up but also draw them in, and they get knocked out. The radio keeps raccoons off the tent but masks their sounds. There are spare flashlight batteries, tripwires, and dropped loot to recover.
 - **Audio**: everything is synthesized at load time with WebAudio. Crickets go quiet when a raccoon is near, sounds are HRTF-spatialized, and you can hear Dad snoring in the camper.
-- **Progression**: 17 upgrades across Marker / Defense / Utility, saved in localStorage. Upgrade tiers unlock as you reach new levels (e.g. the red dot at Level 2 and the scope at Level 3), and the results screen lists what just opened up. Includes Optics: iron sights (1.5× zoom) to a red dot (2.2×) to a 4× hunting scope with bullet-drop marks. Later loops add more raccoons and new archetype mixes.
+- **Progression**: 19 upgrades across Marker / Defense / Utility, saved in localStorage. Upgrade tiers unlock as you reach new levels (e.g. the red dot at Level 2 and the scope at Level 3), and the results screen lists what just opened up. Includes Optics: iron sights (1.5× zoom) to a red dot (2.2×) to a 4× hunting scope with bullet-drop marks. Later loops add more raccoons and new archetype mixes.
 
 ## Tech
 

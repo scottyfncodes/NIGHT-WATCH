@@ -1,0 +1,10 @@
+{
+  "features": [
+    { "name": "camp log lists five levels, the nightly and the endless night", "requirement": "reasons to replay",
+      "steps": [{ "wait": 2500 }, { "click": "[data-screen=menu] [data-act=log]" }, { "expect": ".log-tickets", "text": "Nightly Challenge" }, { "expect": ".log-tickets", "text": "The Endless Night" }, { "expect": ".log-levels", "text": "Dad’s Truck" }] },
+    { "name": "the nightly challenge starts from the camp log", "requirement": "nightly challenge",
+      "steps": [{ "wait": 2500 }, { "click": "[data-screen=menu] [data-act=log]" }, { "click": "[data-run=daily]" }, { "wait": 2500 }, { "expect": ".watch-score", "text": "SCORE" }, { "assert": "window.__nw.run.mode === 'daily' && window.__nw.run.mods.length === 2" }] },
+    { "name": "the endless night starts from the camp log", "requirement": "endless night",
+      "steps": [{ "wait": 2500 }, { "click": "[data-screen=menu] [data-act=log]" }, { "click": "[data-run=endless]" }, { "wait": 2500 }, { "expect": ".watch", "text": "W1" }, { "assert": "window.__nw.run.mode === 'endless'" }] }
+  ]
+}

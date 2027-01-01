@@ -1,7 +1,11 @@
 import { UPGRADES, UpgradeId, PAINT_COLORS, AmmoType, AMMO_NAMES, AMMO_COLORS, LevelDef, LEVELS, levelForNight } from './config';
 import { SaveData, Settings, level, nextCost, computeLoadout, Loadout, lockedUntil } from './save';
+import { RunMode, MODS, STAR_FOOD, dailyRun, todayKey, totalStars } from './runs';
 
 const CRATE = `<svg class="crate" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M1.5 7.5h13M5.5 3.5v10M10.5 3.5v10" stroke="currentColor" stroke-width="1.2"/></svg>`;
+const STAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.4l-6.1 3.4 1.4-6.8L2.2 9.3l6.9-.8z"/></svg>`;
+const starRow = (n: number) => `<span class="stars" role="img" aria-label="${n} of 3 stars">${[1, 2, 3].map((k) => `<i class="${k <= n ? 'on' : ''}">${STAR}</i>`).join('')}</span>`;
+const num = (n: number) => n.toLocaleString('en-US');
 const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
 export interface HudData {
@@ -12,13 +16,15 @@ export interface HudData {
   reload: number; battery: number; flashOn: boolean;
   hotdog: boolean; pots: number; bossTimer: number | null; inTent: boolean;
   radio: number; radioOn: boolean;
+  score: number; mult: number; rockets: number;
 }
 
 export interface Warning { angle: number; kind: 'approach' | 'steal' | 'tent' | 'noise' | 'boss'; strength: number }
 
 export interface ResultData {
-  won: boolean; reason: string; night: number; food: number; deterred: number; accuracy: number;
+  mode: RunMode; won: boolean; reason: string; night: number; level: LevelDef; food: number; deterred: number; accuracy: number;
   lines: [string, number][]; total: number; supplies: number;
+  score: number; newBest: boolean; previous: number; stars: number; wave: number;
   next: LevelDef; unlocks: string[];
 }
 
@@ -27,8 +33,15 @@ export class UI {
   private els: Record<string, HTMLElement> = {};
   private toastTimer = 0;
   private bannerTimer = 0;
+  /** a toast that arrived while a banner was up; it waits its turn */
+  private waiting: { text: string; ms: number } | null = null;
+  private popups: HTMLElement[] = [];
+  private popupI = 0;
   private warnEls: HTMLElement[] = [];
   onPlay: () => void = () => {};
+  onRun: (mode: RunMode, level: number) => void = () => {};
+  /** highest level the Camp Log lets you replay */
+  openLevels: () => number = () => 1;
   onResume: () => void = () => {};
   onRestart: () => void = () => {};
   onQuit: () => void = () => {};
@@ -59,6 +72,7 @@ export class UI {
           <nav class="menu-nav">
             <button class="btn primary" data-act="play"><span class="play-label">Start the Night</span><small class="play-sub">Night 1</small></button>
             <div class="menu-row">
+              <button class="btn log-btn" data-act="log">Camp Log</button>
               <button class="btn" data-act="equipment">Equipment</button>
               <button class="btn" data-act="upgrades">Upgrades</button>
               <button class="btn" data-act="settings">Settings</button>
@@ -74,10 +88,12 @@ export class UI {
       </section>
 
       <section class="screen hud" data-screen="hud">
+        <div class="steal-flash"></div>
         <div class="watch">
           <div class="watch-face">
             <div class="watch-time"><b class="clock">10:25</b><small class="ampm">PM</small></div>
             <div class="watch-sub"><span class="wave-num">W1</span><span class="wave-name">The Visitor</span></div>
+            <div class="watch-score"><span>SCORE</span><b class="score">0</b><em class="mult"></em></div>
           </div>
           <div class="sunrise-bar"><i></i></div>
         </div>
@@ -85,7 +101,7 @@ export class UI {
         <div class="food">
           <div class="food-icon" aria-hidden="true"><i class="lid"></i><i class="box"></i></div>
           <div class="food-meta">
-            <div class="food-top"><span>COOLER</span><b class="food-pct">100%</b><em class="strap-chip">STRAPPED</em></div>
+            <div class="food-top"><span>COOLER</span><b class="food-pct">100%</b><em class="strap-chip">STRAPPED</em><em class="food-loss"></em></div>
             <div class="food-bar"><i></i></div>
             <div class="nerve"><span>NERVE</span><div class="nerve-bar"><i></i></div></div>
           </div>
@@ -93,10 +109,11 @@ export class UI {
         <div class="ammo">
           <div class="ammo-main"><b class="hopper">12</b><span class="reserve">/ 110</span></div>
           <div class="ammo-type"><i class="ammo-dot"></i><span class="ammo-name">Standard</span><span class="ammo-count"></span></div>
-          <div class="gear"><span class="batt"><i></i></span><span class="radio-chip">RADIO</span><span class="gadget-chip hd">🌭</span><span class="gadget-chip pt">🔔<b>2</b></span></div>
+          <div class="gear"><span class="batt"><i></i></span><span class="radio-chip">RADIO</span><span class="gadget-chip hd">🌭</span><span class="gadget-chip pt">🔔<b>2</b></span><span class="gadget-chip rk">🎆<b>2</b></span></div>
         </div>
         <div class="crosshair"><i class="dot"></i><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16"/></svg></div>
         <div class="hitmarker"></div>
+        <div class="popups" aria-hidden="true"></div>
         <div class="reddot"></div>
         <div class="scope"><div class="lens"><svg viewBox="-100 -100 200 200" aria-hidden="true">
           <g fill="#050505"><rect x="-100" y="-1.6" width="72" height="3.2"/><rect x="28" y="-1.6" width="72" height="3.2"/><rect x="-1.6" y="28" width="3.2" height="72"/><rect x="-1.6" y="-100" width="3.2" height="72"/></g>
@@ -127,15 +144,27 @@ export class UI {
       <section class="screen panel-screen results" data-screen="results">
         <div class="card report">
           <div class="report-head"><small class="report-kicker">Incident Report · Night 1</small><h2 class="report-title">Sunrise</h2><p class="report-reason"></p></div>
+          <div class="report-score"><div class="report-stars"></div><div class="report-points"><small>Score</small><b class="score-total">0</b></div><p class="score-note"></p></div>
           <div class="report-next"></div>
           <dl class="report-stats"></dl>
           <div class="report-earn"><span>Supplies earned</span><b class="earn-total">+0</b></div>
           <ul class="report-lines"></ul>
-          <div class="stack row">
+          <div class="report-foot">
             <button class="btn primary" data-act="next">Next Night</button>
             <button class="btn" data-act="results-upgrades">Upgrades</button>
+            <button class="btn" data-act="log">Camp Log</button>
             <button class="btn ghost" data-act="results-menu">Menu</button>
           </div>
+        </div>
+      </section>
+
+      <section class="screen panel-screen log" data-screen="log">
+        <div class="card wide">
+          <div class="card-head"><div><small class="kicker">Lost sleep since 1998</small><h2 class="card-title">Camp Log</h2></div><span class="star-count"></span></div>
+          <div class="log-tickets"></div>
+          <h3 class="sub-title">Levels</h3>
+          <ol class="log-levels"></ol>
+          <div class="card-foot"><button class="btn ghost" data-act="log-back">Back</button></div>
         </div>
       </section>
 
@@ -168,6 +197,7 @@ export class UI {
             <label>Touch sensitivity <input type="range" min="0.3" max="2.5" step="0.05" data-set="touchSensitivity"></label>
             <label class="check"><input type="checkbox" data-set="invertY"> Invert look</label>
             <label class="check"><input type="checkbox" data-set="hints"> Show hints</label>
+            <label>Brightness <input type="range" min="0.7" max="1.8" step="0.05" data-set="brightness"></label>
             <label>Graphics
               <select data-set="quality"><option value="low">Low (battery saver)</option><option value="medium">Medium</option><option value="high">High</option></select>
             </label>
@@ -182,22 +212,28 @@ export class UI {
     const q = (s: string) => this.root.querySelector(s) as HTMLElement;
     const keys = ['clock', 'ampm', 'wave-num', 'wave-name', 'food-pct', 'strap-chip', 'hopper', 'reserve', 'ammo-name', 'ammo-count', 'ammo-dot',
       'prompt', 'banner', 'banner-kicker', 'banner-title', 'banner-sub', 'toast', 'hitmarker', 'warnings', 'crosshair', 'nerve', 'fade', 'nerve-vignette',
-      'batt', 'gadget-chip hd', 'gadget-chip pt', 'sunrise-bar', 'radio-chip', 'intro-lines', 'food', 'keys-hint', 'play-sub', 'play-label'];
+      'batt', 'gadget-chip hd', 'gadget-chip pt', 'sunrise-bar', 'radio-chip', 'intro-lines', 'food', 'keys-hint', 'play-sub', 'play-label', 'score', 'mult', 'food-loss', 'gadget-chip rk', 'steal-flash'];
     for (const k of keys) this.els[k] = q('.' + k.replace(' ', '.'));
     this.els.foodBar = q('.food-bar i');
     this.els.nerveBar = q('.nerve-bar i');
     this.els.ring = q('.crosshair .ring circle');
     this.els.sunFill = q('.sunrise-bar i');
 
+    const pops = q('.popups');
+    for (let i = 0; i < 10; i++) this.popups.push(pops.appendChild(document.createElement('b')));
+
     this.root.addEventListener('click', (e) => {
-      const t = (e.target as HTMLElement).closest('[data-act],[data-tab],[data-buy],[data-paint]') as HTMLElement | null;
+      const t = (e.target as HTMLElement).closest('[data-act],[data-tab],[data-buy],[data-paint],[data-run]') as HTMLElement | null;
       if (!t) return;
       this.onClick();
       const act = t.dataset.act;
       if (t.dataset.tab) { this.tab = t.dataset.tab as any; this.renderUpgrades(this.lastSave!); return; }
       if (t.dataset.buy) { this.onBuy(t.dataset.buy as UpgradeId); return; }
       if (t.dataset.paint) { this.onPaint(t.dataset.paint); return; }
+      if (t.dataset.run) { this.onRun(t.dataset.run as RunMode, Number(t.dataset.level ?? 1)); return; }
       switch (act) {
+        case 'log': this.show('log'); break;
+        case 'log-back': this.onQuit(); break;
         case 'play': case 'shop-play': this.onPlay(); break;
         case 'equipment': this.show('equipment'); break;
         case 'upgrades': this.shopBack = 'menu'; this.show('upgrades'); break;
@@ -232,6 +268,7 @@ export class UI {
     this.root.querySelectorAll<HTMLElement>('.screen').forEach((s) => s.classList.toggle('on', s.dataset.screen === name));
     this.root.classList.toggle('in-game', name === 'hud');
     if (name === 'upgrades' && this.lastSave) this.renderUpgrades(this.lastSave);
+    if (name === 'log' && this.lastSave) this.renderLog(this.lastSave);
     if (name === 'equipment' && this.lastSave) this.renderEquipment(this.lastSave);
     if (name === 'settings' && this.lastSave) this.renderSettings(this.lastSave.settings);
   }
@@ -279,10 +316,42 @@ export class UI {
   }
 
   toast(text: string, ms = 3600) {
+    if (this.bannerTimer > 0) { this.waiting = { text, ms }; return; }
     const t = this.els.toast;
     t.textContent = text;
     t.classList.add('on');
     this.toastTimer = ms / 1000;
+  }
+
+  /** Clear everything that floats over the night (new night, or back to the menu). */
+  clearMessages() {
+    this.waiting = null;
+    this.toastTimer = this.bannerTimer = 0;
+    this.els.toast.classList.remove('on');
+    this.els.banner.classList.remove('on');
+    this.popups.forEach((p) => p.classList.remove('on'));
+  }
+
+  /** Words that jump off something in the world. x and y are percentages of the screen. */
+  popup(x: number, y: number, text: string, kind = '') {
+    if (!text) return;
+    const p = this.popups[this.popupI++ % this.popups.length];
+    p.textContent = text;
+    p.style.left = `${x}%`;
+    p.style.top = `${y}%`;
+    p.className = kind;
+    void p.offsetWidth;
+    p.classList.add('on');
+  }
+
+  /** The cooler just lost food: say how much, right where you read how much is left. */
+  stolen(amount: number) {
+    this.els['food-loss'].textContent = `−${Math.round(amount)}%`;
+    for (const k of ['food', 'steal-flash']) {
+      this.els[k].classList.remove('hit');
+      void this.els[k].offsetWidth;
+      this.els[k].classList.add('hit');
+    }
   }
 
   banner(kicker: string, title: string, sub: string, secs = 3.2) {
@@ -292,6 +361,8 @@ export class UI {
     this.els.banner.classList.remove('on');
     void this.els.banner.offsetWidth;
     this.els.banner.classList.add('on');
+    // one voice at a time: whatever the toast was saying can wait
+    if (this.toastTimer > 0) { this.toastTimer = 0; this.els.toast.classList.remove('on'); }
     this.bannerTimer = secs;
   }
 
@@ -312,7 +383,7 @@ export class UI {
 
   tick(dt: number) {
     if (this.toastTimer > 0) { this.toastTimer -= dt; if (this.toastTimer <= 0) this.els.toast.classList.remove('on'); }
-    if (this.bannerTimer > 0) { this.bannerTimer -= dt; if (this.bannerTimer <= 0) this.els.banner.classList.remove('on'); }
+    if (this.bannerTimer > 0) { this.bannerTimer -= dt; if (this.bannerTimer <= 0) { this.els.banner.classList.remove('on'); const w = this.waiting; this.waiting = null; if (w) this.toast(w.text, w.ms); } }
   }
 
   /** Aim-down-sights overlay: 0 = hip, 1 = fully aimed. */
@@ -355,6 +426,10 @@ export class UI {
     this.els['gadget-chip hd'].classList.toggle('on', d.hotdog);
     this.els['gadget-chip pt'].classList.toggle('on', d.pots > 0);
     (this.els['gadget-chip pt'].querySelector('b') as HTMLElement).textContent = String(d.pots);
+    this.els['gadget-chip rk'].classList.toggle('on', d.rockets > 0);
+    (this.els['gadget-chip rk'].querySelector('b') as HTMLElement).textContent = String(d.rockets);
+    set('score', num(d.score));
+    set('mult', d.mult > 1 ? `×${d.mult}` : '');
     this.els['radio-chip'].classList.toggle('on', d.radioOn);
     this.els['radio-chip'].textContent = d.radioOn ? `RADIO ${Math.ceil(d.radio)}s` : 'RADIO';
     if (d.bossTimer !== null) {
@@ -381,22 +456,30 @@ export class UI {
   showResults(r: ResultData) {
     const card = this.root.querySelector('.report') as HTMLElement;
     card.classList.toggle('lost', !r.won);
-    (card.querySelector('.report-kicker') as HTMLElement).textContent = `Incident Report · Night ${r.night}`;
-    (card.querySelector('.report-title') as HTMLElement).textContent = r.won ? 'Sunrise.' : 'Raccoons Win.';
+    const { mode } = r;
+    (card.querySelector('.report-kicker') as HTMLElement).textContent = `Incident Report · ${mode === 'daily' ? 'Nightly Challenge' : mode === 'endless' ? 'The Endless Night' : mode === 'replay' ? r.level.name : `Night ${r.night}`}`;
+    (card.querySelector('.report-title') as HTMLElement).textContent = mode === 'endless' ? `Wave ${r.wave}.` : r.won ? 'Sunrise.' : 'Raccoons Win.';
     (card.querySelector('.report-reason') as HTMLElement).textContent = r.reason;
+    const levelRun = mode === 'campaign' || mode === 'replay';
+    (card.querySelector('.report-stars') as HTMLElement).innerHTML = levelRun ? starRow(r.stars) : '';
+    (card.querySelector('.score-total') as HTMLElement).textContent = num(r.score);
+    const short = STAR_FOOD[r.stars]; // food the next star would have taken
+    const best = r.newBest ? (r.previous ? `New best! Beat ${num(r.previous)}.` : 'First score on the board.') : (r.previous ? `Best ${num(r.previous)}.` : 'Nothing on the board yet.');
+    (card.querySelector('.score-note') as HTMLElement).textContent = levelRun && r.won && short ? `${best} Save ${short}% of the food for ${r.stars + 1} stars.` : best;
     const nextEl = card.querySelector('.report-next') as HTMLElement;
-    nextEl.innerHTML = r.won
+    const advanced = r.won && mode === 'campaign';
+    nextEl.innerHTML = advanced
       ? `<b>Next: Level ${r.next.level} · ${r.next.name}</b>${r.next.newCritter ? ` <span>${r.next.newCritter}</span>` : ''}${r.unlocks.length ? `<em>New at the Trading Post: ${r.unlocks.join(' · ')}</em>` : ''}`
       : '';
-    nextEl.style.display = r.won ? '' : 'none';
+    nextEl.style.display = advanced ? '' : 'none';
     (card.querySelector('.report-stats') as HTMLElement).innerHTML = `
       <div><dt>Food left</dt><dd>${Math.ceil(r.food)}%</dd></div>
       <div><dt>Critters deterred</dt><dd>${r.deterred}</dd></div>
       <div><dt>Accuracy</dt><dd>${Math.round(r.accuracy * 100)}%</dd></div>`;
-    (card.querySelector('.report-lines') as HTMLElement).innerHTML = r.lines.map(([k, v]) => `<li><span>${k}</span><i></i><b>+${v}</b></li>`).join('');
+    (card.querySelector('.report-lines') as HTMLElement).innerHTML = r.lines.map(([k, v]) => `<li><span>${k}</span><i></i><b>${v < 0 ? '−' : '+'}${Math.abs(v)}</b></li>`).join('');
     const tot = card.querySelector('.earn-total') as HTMLElement;
     const nextBtn = card.querySelector('[data-act="next"]') as HTMLElement;
-    nextBtn.textContent = r.won ? `Night ${r.night + 1}: ${r.next.name} →` : 'Try Again';
+    nextBtn.textContent = advanced ? `Night ${r.night + 1}: ${r.next.name} →` : r.won ? 'Play Again' : 'Try Again';
     this.show('results');
     // count-up
     const start = performance.now();
@@ -406,6 +489,35 @@ export class UI {
       if (k < 1) requestAnimationFrame(run);
     };
     run();
+  }
+
+  renderLog(save: SaveData) {
+    const open = this.openLevels();
+    const daily = dailyRun();
+    const mine = save.daily.date === todayKey() ? save.daily : null;
+    (this.root.querySelector('.star-count') as HTMLElement).innerHTML = `<i>${STAR}</i>${totalStars(save)}<small>/${LEVELS.length * 3}</small>`;
+    (this.root.querySelector('.log-tickets') as HTMLElement).innerHTML = `
+      <button class="ticket" data-run="daily">
+        <small>Nightly Challenge · ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</small>
+        <b>${daily.mods.map((m) => MODS[m].name).join(' + ')}</b>
+        <span>${daily.level.name}. ${daily.mods.map((m) => MODS[m].desc).join(' ')}</span>
+        <em>${mine?.best ? `${mine.cleared ? 'Cleared' : 'Not cleared yet'} · best ${num(mine.best)}` : 'New twists every day. +80 supplies for the first clear.'}</em>
+      </button>
+      <button class="ticket" data-run="endless">
+        <small>No sunrise</small>
+        <b>The Endless Night</b>
+        <span>On the picnic table, wave after wave, until the cooler’s empty.</span>
+        <em>${save.endless.best ? `Best: wave ${save.endless.wave} · ${num(save.endless.best)}` : 'Big Earl drops by every fifth wave.'}</em>
+      </button>`;
+    (this.root.querySelector('.log-levels') as HTMLElement).innerHTML = LEVELS.map((l) => {
+      const rec = save.records[l.post.id];
+      const locked = l.level > open;
+      return `<li><button class="lvl" data-run="replay" data-level="${l.level}" ${locked ? 'disabled' : ''}>
+        <b class="lvl-n">${l.level}</b>
+        <span class="lvl-name">${l.name}<small>${locked ? `Survive Night ${l.level - 1} to get here` : rec?.best ? `Best ${num(rec.best)}` : 'No score yet'}</small></span>
+        ${starRow(rec?.stars ?? 0)}
+      </button></li>`;
+    }).join('');
   }
 
   renderUpgrades(save: SaveData) {

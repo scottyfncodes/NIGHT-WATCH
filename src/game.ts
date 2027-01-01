@@ -1,18 +1,26 @@
 import * as THREE from 'three';
-import { LAYOUT, SpawnDef, WaveDef, AmmoType, AMMO_COLORS, UpgradeId, LEVELS, LevelDef, levelForNight, wavesForLevel } from './config';
-import { loadSave, writeSave, computeLoadout, Loadout, SaveData, purchase, computeReward, defaultSave, Settings, unlockedAtLevel } from './save';
+import { LAYOUT, SpawnDef, WaveDef, AmmoType, AMMO_COLORS, UpgradeId, LevelDef, levelForNight } from './config';
+import { loadSave, writeSave, computeLoadout, Loadout, SaveData, purchase, computeReward, defaultSave, Settings, unlockedAtLevel, reachedLevel } from './save';
+import { Run, RunMode, Score, MODS, campaignRun, levelRun, dailyRun, endlessRun, endlessWave, wavesForRun, modLoadout, isStorm, STAR_FOOD, starsFor, recordRun, DAILY_BONUS, REPLAY_PAY, ENDLESS_PAY_CAP, endlessRefill, endlessGreed } from './runs';
 import { audio } from './audio';
 import { Environment } from './world/environment';
 import { Tent, Opening } from './world/tent';
 import { Campsite, Cooler, makeLoot } from './world/campsite';
-import { Raccoon, RaccoonWorld, Lure, DroppedLoot } from './raccoon/ai';
+import { Truck } from './world/truck';
+import { Storm } from './world/storm';
+import { Raccoon, RaccoonWorld, HitResult, Lure, DroppedLoot } from './raccoon/ai';
 import { Marker, ProjectilePool, Projectile, GRAVITY } from './weapon';
-import { Splats, Particles, WatcherEyes } from './fx';
+import { Splats, Particles, WatcherEyes, PopSnakes, BottleRocket } from './fx';
 import { Player } from './player';
 import { Input } from './input';
 import { Director, DirectorHost } from './director';
 import { UI, Warning } from './ui';
 import { grainDataURL } from './textures';
+
+const EXPOSURE = 1.35;
+/** How long a bottle rocket hangs over camp. */
+const FLARE_SECONDS = 7;
+const HORN_COOLDOWN = 35;
 
 type Mode = 'menu' | 'intro' | 'playing' | 'paused' | 'results' | 'ending';
 
@@ -20,6 +28,8 @@ interface Interactable {
   label: string;
   pos: THREE.Vector3;
   range: number;
+  /** how far off the crosshair still counts, in metres at the target (default 0.55) */
+  slack?: number;
   hold?: number; // seconds to hold
   act: () => void;
   progress?: () => number;
@@ -34,6 +44,10 @@ export class Game implements RaccoonWorld, DirectorHost {
   tent!: Tent;
   camp!: Campsite;
   cooler!: Cooler;
+  truck!: Truck;
+  storm!: Storm;
+  snakes: PopSnakes;
+  rocket: BottleRocket;
   player: Player;
   marker: Marker;
   projectiles: ProjectilePool;
@@ -51,6 +65,7 @@ export class Game implements RaccoonWorld, DirectorHost {
   night = 1;
   nerve = 0;
   speedScale = 1;
+  greed = 1;
   dayMix = 0;
   stats = { deterred: 0, tanks: 0, boss: false };
   hotdogReady = false;
@@ -58,8 +73,19 @@ export class Game implements RaccoonWorld, DirectorHost {
   hintsShown = new Set<string>();
   private clock = new THREE.Clock();
   static readonly USE_RANGE = 14;
-  /** Tonight's level: where the kid is posted and who's coming. */
-  level: LevelDef = LEVELS[0];
+  /** Tonight: which mode, where the kid is posted and who's coming. */
+  run: Run;
+  get level(): LevelDef { return this.run.level; }
+  score = new Score();
+  rockets = 0;
+  /** Camp Log levels open for this visit (?unlock opens them all). */
+  private readonly openAll = new URLSearchParams(location.search).has('unlock');
+  private snakeCans = 0;
+  private hornT = 0;
+  /** food taken since the HUD last said so (Earl eats continuously) */
+  private lossAcc = 0;
+  /** things due later tonight, in game time: pausing holds them and a restart drops them */
+  private timers: { t: number; fn: () => void }[] = [];
   /** 0 = hip fire, 1 = fully aimed down sights. */
   private ads = 0;
   private baseFov = 70;
@@ -83,12 +109,12 @@ export class Game implements RaccoonWorld, DirectorHost {
 
   constructor(private container: HTMLElement) {
     this.save = loadSave();
+    this.run = campaignRun(this.save);
     this.quality = this.save.settings.quality;
     this.loadout = computeLoadout(this.save);
     this.renderer = new THREE.WebGLRenderer({ antialias: this.quality !== 'low', powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.35;
     this.renderer.shadowMap.enabled = this.quality === 'high';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
@@ -102,6 +128,8 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.splats = new Splats(this.scene);
     this.particles = new Particles(this.scene);
     this.watchers = new WatcherEyes(this.scene);
+    this.snakes = new PopSnakes(this.scene);
+    this.rocket = new BottleRocket(this.particles);
     this.ui = new UI(container);
     this.input = new Input(this.renderer.domElement, this.ui.root);
     this.director = new Director(this);
@@ -128,9 +156,33 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.tent = new Tent(this.scene);
     this.camp = new Campsite(this.scene, this.quality);
     this.cooler = new Cooler(this.scene);
+    this.truck = new Truck(this.scene);
+    this.storm = new Storm(this.scene);
   }
 
+  /** Dress the camp for a post: the truck and its road for level 5, rain when it's due. */
+  private setScene(truck: boolean, storm: boolean) {
+    if (this.truck.group.visible !== truck) {
+      this.truck.group.visible = truck;
+      this.env.setRoad(truck);
+      const { circles, boxes } = this.camp;
+      if (truck) { circles.push(...this.truck.circles); boxes.push(...this.truck.boxes); }
+      else {
+        this.camp.circles = circles.filter((c) => !this.truck.circles.includes(c));
+        this.camp.boxes = boxes.filter((b) => !this.truck.boxes.includes(b));
+      }
+    }
+    this.truck.setPower(1);
+    this.storm.set(storm);
+    this.env.storm = audio.storm = storm;
+    this.env.flash = this.env.flare = 0;
+  }
+
+  /** Run something after this many seconds of play. */
+  private later(seconds: number, fn: () => void) { this.timers.push({ t: seconds, fn }); }
+
   private applySettings(s: Settings) {
+    this.renderer.toneMappingExposure = EXPOSURE * s.brightness;
     audio.setVolume(s.volume, s.ambience);
     this.input.sensitivity = s.sensitivity;
     this.input.touchSensitivity = s.touchSensitivity;
@@ -160,10 +212,12 @@ export class Game implements RaccoonWorld, DirectorHost {
     const ui = this.ui;
     ui.onClick = () => { audio.unlock(); audio.play('click', { vol: 0.6 }); };
     ui.onPlay = () => this.beginNight();
+    ui.onRun = (mode, lv) => this.beginNight(mode, lv);
+    ui.openLevels = () => (this.openAll ? Infinity : reachedLevel(this.save));
     ui.onResume = () => this.resume();
     ui.onRestart = () => { this.cleanupNight(); this.startNight(); };
     ui.onQuit = () => this.toMenu();
-    ui.onNext = () => this.beginNight();
+    ui.onNext = () => this.beginNight(this.run.mode, this.run.level.level);
     ui.onPauseBtn = () => this.pause();
     ui.onBuy = (id: UpgradeId) => {
       if (purchase(this.save, id)) {
@@ -203,6 +257,7 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.tent.reset();
     this.camp.reset();
     this.dayMix = 0;
+    this.setScene(false, false);
     // a couple of lurkers watching from the trees on the menu
     for (const [x, z, type] of [[-4.2, 1.6, 'bandit'], [5.6, -0.4, 'scout']] as [number, number, 'bandit' | 'scout'][]) {
       const r = new Raccoon(type, this, 0);
@@ -215,9 +270,10 @@ export class Game implements RaccoonWorld, DirectorHost {
     }
   }
 
-  async beginNight() {
+  async beginNight(mode: RunMode = 'campaign', lv = 1) {
     audio.unlock();
     this.save = loadSave();
+    this.run = mode === 'daily' ? dailyRun() : mode === 'endless' ? endlessRun() : mode === 'replay' ? levelRun(this.save, lv) : campaignRun(this.save);
     if (this.save.settings.quality !== this.quality) {
       // graphics tier changed — reload so the renderer is rebuilt cleanly
       writeSave(this.save);
@@ -246,17 +302,22 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.splats.clear();
     this.watchers.clear();
     this.warnings = [];
+    this.timers = [];
+    this.snakes.clear();
+    this.rocket.clear();
   }
 
   startNight() {
     this.cleanupNight();
     this.save = loadSave();
-    this.loadout = computeLoadout(this.save);
-    this.night = this.save.night;
-    this.level = levelForNight(this.night);
-    this.director.waves = wavesForLevel(this.level);
-    this.speedScale = 1 + Math.min(0.3, (this.night - 1) * 0.06);
+    this.loadout = modLoadout(computeLoadout(this.save), this.run.mods);
+    this.night = this.run.night;
+    this.director.waves = wavesForRun(this.run);
+    this.director.extend = this.run.mode === 'endless' ? endlessWave : null;
+    this.speedScale = this.nightSpeed(0);
+    this.setScene(this.level.post.id === 'truck', isStorm(this.run));
     this.cooler.reset();
+    if (this.run.mods.includes('halfCooler')) { this.cooler.food = 60; this.cooler.refreshItems(); }
     this.tent.reset();
     this.camp.reset();
     this.player.reset(this.loadout, this.level.post);
@@ -266,12 +327,17 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.nerve = 0;
     this.dayMix = 0;
     this.stats = { deterred: 0, tanks: 0, boss: false };
+    this.score = new Score();
+    this.lossAcc = 0;
+    this.hornT = 0;
     this.pots = this.loadout.pots;
+    this.rockets = this.loadout.rockets;
     this.boss = null;
     this.firstHit = false;
     this.hintsShown.clear();
     this.camp.tripwires.forEach((t, i) => { t.group.visible = i < this.loadout.tripwires; t.armed = i < this.loadout.tripwires; });
     this.mode = 'playing';
+    this.ui.clearMessages();
     this.ui.show('hud');
     this.input.setEnabled(true);
     this.input.requestLock();
@@ -279,10 +345,17 @@ export class Game implements RaccoonWorld, DirectorHost {
     audio.play('sting', { vol: 0.5 });
     // tutorial beats for the first minute
     if (this.night === 1) {
-      setTimeout(() => this.hint('start', this.input.touch ? 'Something’s at the cooler. Drag to aim, hold FIRE to shoot.' : 'Something’s at the cooler. Click to shoot — paintballs drop, so aim a little high at range.'), 1200);
-      setTimeout(() => this.hint('aim', this.input.touch ? 'Tap AIM to look down the sights. Tighter shots, and you can see farther.' : 'Hold right-click to aim down the sights. Tighter shots, and you can see farther.'), 20000);
-      setTimeout(() => this.hint('light', this.input.touch ? 'Tap LIGHT for the flashlight. Their eyes shine back.' : 'Press F for the flashlight. Their eyes shine back.'), 9000);
+      const touch = this.input.touch;
+      this.later(1.2, () => this.hint('start', touch ? 'Something’s at the cooler. Drag to aim, hold FIRE to shoot.' : 'Something’s at the cooler. Click to shoot. Paintballs drop, so aim a little high at range.'));
+      this.later(10, () => this.hint('light', touch ? 'Tap LIGHT for the flashlight. Their eyes shine back.' : 'Press F for the flashlight. Their eyes shine back.'));
+      this.later(20, () => this.hint('aim', touch ? 'Tap AIM to look down the sights. Tighter shots, and you can see farther.' : 'Hold right-click to aim down the sights. Tighter shots, and you can see farther.'));
     }
+  }
+
+  /** Critters get a little quicker every night, and with every wave of an endless one. */
+  private nightSpeed(wave: number) {
+    const base = 1 + Math.min(0.3, (this.night - 1) * 0.06);
+    return (base + (this.run.mode === 'endless' ? Math.min(0.4, wave * 0.025) : 0)) * (this.run.mods.includes('quickPaws') ? 1.2 : 1);
   }
 
   pause() {
@@ -329,15 +402,31 @@ export class Game implements RaccoonWorld, DirectorHost {
   }
 
   private finishNight() {
+    const { mode } = this.run;
     const won = this.endWon;
+    const food = this.cooler.food;
     const reward = computeReward({
       won, wavesCleared: won ? this.director.totalWaves : this.director.waveIndex,
-      food: this.cooler.food, deterred: this.stats.deterred, tanks: this.stats.tanks, boss: this.stats.boss,
+      food, deterred: this.stats.deterred, tanks: this.stats.tanks, boss: this.stats.boss,
       shots: this.marker.shots, hits: this.marker.hits,
     });
+    if (won) this.score.finish(food);
+    const stars = starsFor(won, food);
+    const record = recordRun(this.save, this.run, { won, score: this.score.total, stars, wave: this.director.waveIndex + 1 });
+    if (mode === 'daily' && record.firstClear) { reward.lines.push(['Nightly challenge cleared', DAILY_BONUS]); reward.total += DAILY_BONUS; }
+    if (mode === 'replay') {
+      const half = reward.total - Math.round(reward.total * REPLAY_PAY);
+      reward.lines.push(['You’ve seen this one (half pay)', -half]);
+      reward.total -= half;
+    }
+    if (mode === 'endless' && reward.total > ENDLESS_PAY_CAP) {
+      reward.lines.push(['Dad’s wallet is empty', ENDLESS_PAY_CAP - reward.total]);
+      reward.total = ENDLESS_PAY_CAP;
+    }
     this.save.supplies += reward.total;
     this.save.totalDeterred += this.stats.deterred;
-    if (won) {
+    const advanced = won && mode === 'campaign';
+    if (advanced) {
       this.save.bestNight = Math.max(this.save.bestNight, this.night);
       this.save.night = this.night + 1;
     }
@@ -345,29 +434,38 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.mode = 'results';
     this.ui.refreshMenu(this.save);
     this.ui.showResults({
-      won, reason: this.endReason, night: this.night, food: this.cooler.food, deterred: this.stats.deterred,
+      mode, won, reason: this.endReason, night: this.night, level: this.level, food, deterred: this.stats.deterred,
       accuracy: this.marker.shots ? this.marker.hits / this.marker.shots : 0,
+      score: this.score.total, newBest: record.newBest, previous: record.previous, stars, wave: this.director.waveIndex + 1,
       lines: reward.lines, total: reward.total, supplies: this.save.supplies,
-      next: won ? levelForNight(this.night + 1) : this.level,
-      unlocks: won ? unlockedAtLevel(levelForNight(this.night + 1).level, this.night + 1) : [],
+      next: advanced ? levelForNight(this.night + 1) : this.level,
+      unlocks: advanced ? unlockedAtLevel(levelForNight(this.night + 1).level, this.night + 1) : [],
     });
+    for (let i = 0; i < stars; i++) setTimeout(() => audio.play('star', { vol: 0.8, rate: 1 + i * 0.12, jitter: 0 }), 350 + i * 260);
   }
 
   // ─── RaccoonWorld ─────────────────────────────────────
   isInBeam(p: THREE.Vector3) { return this.player.isInBeam(p, this.loadout); }
   isLit(p: THREE.Vector3) {
     for (const l of this.camp.lanterns) if (l.on && p.distanceTo(l.pos) < 6.5) return true;
-    return this.dayMix > 0.5;
+    return this.dayMix > 0.5 || this.env.flare > 0.15 || this.env.flash > 0.2;
   }
   addNerve(n: number) {
     if (this.mode !== 'playing') return;
-    this.nerve = Math.min(100, this.nerve + n);
+    this.nerve = Math.min(100, this.nerve + n * (this.level.spook ?? 1));
     if (this.nerve >= 100) this.endNight(false, 'You bolted for the camper. Dad is not impressed.');
   }
   onFoodStolen(_r: Raccoon, amount: number) {
     this.cooler.food = Math.max(0, this.cooler.food - amount);
     this.cooler.refreshItems();
-    if (amount >= 1) this.hint('stolen', 'They got some food! Tag a thief before it reaches the trees and it drops the loot.');
+    this.score.breakChain();
+    this.lossAcc += amount;
+    if (this.lossAcc >= 3) {
+      this.ui.stolen(this.lossAcc);
+      this.lossAcc = 0;
+      navigator.vibrate?.(60);
+    }
+    if (amount >= 1) this.hint('stolen', 'They got some food! Tag the one under the arrow before it reaches the trees and it drops the loot.');
     if (this.cooler.food <= 0) this.endNight(false, 'The raccoons cleaned out the cooler. Every last marshmallow.');
   }
   onLootEscaped(r: Raccoon) {
@@ -375,6 +473,10 @@ export class Game implements RaccoonWorld, DirectorHost {
   }
   onDeterred(r: Raccoon) {
     this.stats.deterred++;
+    const mult = this.score.mult;
+    const at = r.model.body.getWorldPosition(new THREE.Vector3());
+    this.popup(at, `${r.def.name} +${this.score.deter(r.def.id)}`, mult > 1 ? 'big chain' : 'big');
+    this.particles.burst(at, new THREE.Vector3(0, 1, 0), this.loadout.paint, 26, 4);
     if (r.def.id === 'tank') this.stats.tanks++;
     if (r.isBoss) {
       this.stats.boss = true;
@@ -410,6 +512,24 @@ export class Game implements RaccoonWorld, DirectorHost {
       this.spawnRaccoon({ type: i === 0 ? 'bandit' : 'sneak', at: 0, side }, pos, angle);
     }
   }
+  popSnakes(r: Raccoon): boolean {
+    if (this.snakeCans <= 0) return false;
+    this.snakeCans--;
+    this.snakes.burst(this.cooler.pos);
+    audio.play('boing', { pos: this.cooler.pos, vol: 1.1 });
+    audio.play('yelp2', { pos: this.cooler.pos, vol: 1, rate: r.def.pitch });
+    for (const o of this.raccoons) if (o !== r && o.pos.distanceTo(this.cooler.pos) < 3) o.scareNoise();
+    this.popup(this.cooler.pos.clone().setY(1.1), 'SNAKES!', 'big');
+    this.hint('snakes', 'The snake can went off! Nobody gets a free snack.');
+    return true;
+  }
+
+  /** Float a line of text off something in the world (skipped when it's off screen). */
+  private popup(at: THREE.Vector3, text: string, kind = '') {
+    const v = at.clone().project(this.player.camera);
+    if (v.z > 1 || Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.96) return;
+    this.ui.popup((v.x * 0.5 + 0.5) * 100, (0.5 - v.y * 0.5) * 100, text, kind);
+  }
   hint(id: string, text: string) {
     if (this.hintsShown.has(id) || !this.save.settings.hints) return;
     this.hintsShown.add(id);
@@ -432,7 +552,8 @@ export class Game implements RaccoonWorld, DirectorHost {
     if (f.lengthSq() < 0.01) f.set(0, 0, -1);
     f.normalize();
     let pos = this.player.pos.clone().addScaledVector(f, 13);
-    if (Math.hypot(pos.x, pos.z) < 6) pos = new THREE.Vector3(0.6, 0, -14);
+    // too close to the tent: put him somewhere with an entrance (from the truck, that's the far side of camp)
+    if (Math.hypot(pos.x, pos.z) < 6) pos = this.level.post.id === 'truck' ? new THREE.Vector3(3.6, 0, 2.4) : new THREE.Vector3(0.6, 0, -14);
     for (const t of this.env.trees) if (Math.hypot(t.x - pos.x, t.z - pos.z) < 1.2) pos.x += 1.4;
     const r = new Raccoon('boss', this, Math.atan2(pos.x, -pos.z));
     r.spawnAt(pos);
@@ -440,36 +561,50 @@ export class Game implements RaccoonWorld, DirectorHost {
     r.setState('bossIntro');
     this.raccoons.push(r);
     this.boss = r;
-    this.ui.banner('Final Encounter', 'BIG EARL', 'Hold the cooler until sunrise.', 4);
+    if (this.run.mode === 'endless') this.ui.banner('Look who’s back', 'BIG EARL', 'Run him off. Again.', 3.4);
+    else this.ui.banner('Final Encounter', 'BIG EARL', 'Hold the cooler until sunrise.', 4);
   }
   aliveCount() { return this.raccoons.filter((r) => !r.removed).length; }
   bossDeterred() { return !!this.boss && this.boss.deterred; }
   onWaveStart(w: WaveDef, i: number) {
     audio.play('beep', { vol: 0.6 });
+    const lv = this.level;
     if (i === 0) {
-      const lv = this.level;
-      this.ui.banner(`Night ${this.night} · Level ${lv.level}: ${lv.name}`, w.name, w.flavor, 4);
-      setTimeout(() => { if (this.mode === 'playing') this.ui.toast(lv.where, 5200); }, 4200);
-      if (lv.newCritter) setTimeout(() => { if (this.mode === 'playing') this.hint(`new-${lv.level}`, lv.newCritter!); }, 10500);
-    } else if (!w.isBoss) this.ui.banner(`Wave ${i + 1} of ${this.director.totalWaves - 1}`, w.name, w.flavor);
+      const { mode, mods } = this.run;
+      const kicker = mode === 'daily' ? `Nightly Challenge · ${lv.name}` : mode === 'endless' ? 'The Endless Night' : `Night ${this.night} · Level ${lv.level}: ${lv.name}`;
+      this.ui.banner(kicker, mods.length ? mods.map((m) => MODS[m].name).join(' + ') : w.name, mods.length ? mods.map((m) => MODS[m].desc).join(' ') : w.flavor, 4);
+      if (mode === 'endless') this.later(4.2, () => this.ui.toast('No sunrise tonight. Last as long as you can.', 4200));
+      // the very first night opens with how to shoot; the tent explains itself
+      else if (this.night > 1) this.later(4.2, () => this.ui.toast(lv.where, 5200));
+      if (lv.newCritter && mode !== 'endless') this.later(10.5, () => this.hint(`new-${lv.level}`, lv.newCritter!));
+      if (lv.post.id === 'truck') this.later(24, () => this.hint('horn', `Look down at the hood and hit ${this.input.touch ? 'USE' : 'E'} to lean on the horn.`));
+    } else if (!w.isBoss && !(this.run.mode === 'endless' && i % 5 === 4)) this.ui.banner(this.run.mode === 'endless' ? `Wave ${i + 1}` : `Wave ${i + 1} of ${this.director.totalWaves - 1}`, w.name, w.flavor);
+    this.speedScale = this.nightSpeed(i);
+    this.greed = this.run.mode === 'endless' ? endlessGreed(i) : lv.greed ?? 1;
     if (i > 0) audio.play('sting', { vol: 0.45 });
     // resupply between waves
     if (w.resupply > 0) {
       this.marker.reserve += w.resupply;
       this.player.battery = Math.min(this.loadout.battery, this.player.battery + this.loadout.battery * 0.4);
-      setTimeout(() => this.ui.toast(`+${w.resupply} paintballs dug out of the duffel. Flashlight batteries swapped.`, 3000), 3400);
+      this.later(3.4, () => this.ui.toast(`+${w.resupply} paintballs dug out of the duffel. Flashlight batteries swapped.`, 3000));
     }
     this.hotdogReady = this.loadout.hotdog;
     this.podsThisWave = 0;
+    this.snakeCans = this.loadout.snakes;
     if (this.loadout.autoStrap) this.cooler.strap = this.loadout.bungeeTime;
     this.camp.tripwires.forEach((t, k) => (t.armed = k < this.loadout.tripwires));
-    if (w.id === 3) setTimeout(() => this.hint('strap', this.input.touch ? 'Tip: aim at the cooler and tap USE to bungee-strap the lid.' : 'Tip: aim at the cooler and press E to bungee-strap the lid.'), 6000);
-    if (w.id === 4) setTimeout(() => this.hint('tent', 'Watch the tent — zip the windows and doors with E/USE. Torn mesh can be taped.'), 9000);
+    if (w.id === 3) this.later(6, () => this.hint('strap', this.input.touch ? 'Tip: aim at the cooler and tap USE to bungee-strap the lid.' : 'Tip: aim at the cooler and press E to bungee-strap the lid.'));
+    if (w.id === 4 && lv.post.inTent) this.later(9, () => this.hint('tent', `Watch the tent. Aim up at a rolled door flap and hit ${this.input.touch ? 'USE' : 'E'} to zip it. Torn mesh can be taped.`));
   }
   onWaveClear(w: WaveDef, i: number) {
     audio.play('chime', { vol: 0.6 });
     const next = this.director.waves[i + 1];
-    this.ui.banner('All quiet', next ? 'For now.' : '', next ? `${w.name} survived. Something’s still out there…` : '', 3);
+    if (this.run.mode === 'endless') {
+      const refill = endlessRefill(i);
+      this.cooler.food = Math.min(100, this.cooler.food + refill);
+      this.cooler.refreshItems();
+      this.ui.banner(`Wave ${i + 1} cleared`, 'For now.', refill ? `Leftovers from the camper: +${refill}% food.` : 'The camper’s empty. What’s in the cooler is all there is.', 3);
+    } else this.ui.banner('All quiet', next ? 'For now.' : '', next ? `${w.name} survived. Something’s still out there…` : '', 3);
     if (this.cooler.lidTarget > 0) this.hint('lid', 'The cooler lid is hanging open — close it (E/USE) or the next raccoon gets a free meal.');
   }
   onSunrise() {
@@ -521,11 +656,32 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.cooler.update(dt, t);
     this.watchers.update(t);
     this.particles.update(dt);
+    this.snakes.update(dt);
+    this.updateWeather(dt);
     for (const r of this.raccoons) r.update(dt, t);
     this.raccoons = this.raccoons.filter((r) => !r.removed);
     audio.dayMix = this.dayMix;
     audio.radioOn = this.camp.radio.on && this.mode === 'playing';
     audio.update(dt, this.mode === 'playing', this.director.waveIndex / 6);
+  }
+
+  /** Lightning, bottle rockets and the truck's tired battery. */
+  private updateWeather(dt: number) {
+    const live = this.mode === 'playing' && this.director.phase !== 'sunrise';
+    if (this.storm.update(dt, this.player.camera.position, live)) {
+      for (const r of this.raccoons) r.dazzle(1.1);
+      const delay = 0.25 + Math.random() * 0.7;
+      this.later(delay, () => audio.play('thunder', { vol: 1.15 - delay * 0.5, jitter: 0.12 }));
+    }
+    this.env.flash = this.storm.flash;
+    this.env.flare = Math.max(0, this.env.flare - dt / FLARE_SECONDS);
+    if (this.rocket.update(dt)) {
+      audio.play('pop', { vol: 1 });
+      this.env.flare = 1;
+      for (const r of this.raccoons) r.dazzle(1.6);
+    }
+    this.hornT = Math.max(0, this.hornT - dt);
+    this.truck.setPower(this.hornT > HORN_COOLDOWN - 0.9 ? 0.35 : 1);
   }
 
   private updateMenu(dt: number, t: number) {
@@ -564,6 +720,11 @@ export class Game implements RaccoonWorld, DirectorHost {
   private updateGame(dt: number, t: number) {
     const L = this.loadout;
     const playing = this.mode === 'playing';
+    if (playing) {
+      this.score.tick(dt);
+      const due = this.timers.filter((q) => (q.t -= dt) <= 0);
+      if (due.length) { this.timers = this.timers.filter((q) => q.t > 0); for (const q of due) q.fn(); }
+    }
     // input
     if (playing) {
       const look = this.input.consumeLook();
@@ -607,13 +768,14 @@ export class Game implements RaccoonWorld, DirectorHost {
       this.dayMix = Math.min(1, this.dayMix + dt / 5);
       if (this.director.sunriseT > 5.5 && playing) {
         const f = this.cooler.food;
-        this.endNight(true, f > 70 ? 'The cooler survived. Breakfast is saved.' : f > 35 ? 'Breakfast is… mostly saved.' : 'You held on. Barely. Dad asks why there are only two hot dogs left.');
+        this.endNight(true, f >= STAR_FOOD[2] ? 'The cooler survived. Breakfast is saved.' : f >= STAR_FOOD[1] ? 'Breakfast is… mostly saved.' : 'You held on. Barely. Dad asks why there are only two hot dogs left.');
       }
     }
     else if (this.director.wave?.isBoss) this.dayMix = Math.max(this.dayMix, Math.pow(1 - Math.max(0, this.director.bossTimer) / (this.director.wave.duration ?? 1), 3) * 0.35);
 
     // nerve decays when nothing is in your face
-    const close = this.raccoons.some((r) => r.active && r.pos.distanceTo(this.player.pos) < 1.6 && r.state !== 'stunned');
+    const { inTent } = this.player; // fabric between you counts: only what's in here with you is in your face
+    const close = this.raccoons.some((r) => r.active && r.pos.distanceTo(this.player.pos) < 1.6 && r.state !== 'stunned' && (!inTent || Tent.isInside(r.pos)));
     if (!close) this.nerve = Math.max(0, this.nerve - dt * 5);
     else this.addNerve(dt * 4);
     if (this.nerve > 40 && Math.random() < dt * (this.nerve / 50)) audio.play('heart', { vol: this.nerve / 120 });
@@ -657,6 +819,7 @@ export class Game implements RaccoonWorld, DirectorHost {
       }
       case 'hotdog': this.throwHotdog(); break;
       case 'pots': this.bangPots(); break;
+      case 'rocket': this.launchRocket(); break;
       case 'pause': this.pause(); break;
     }
   }
@@ -776,10 +939,15 @@ export class Game implements RaccoonWorld, DirectorHost {
     if (p.thrown) { this.landHotdog(p, r.pos.clone()); return; }
     this.marker.hits++;
     this.particles.burst(hitP, dir.clone().negate(), p.color, 16, 2.5);
+    let result: HitResult = 'tag';
     if (p.type === 'burst') this.burstAt(hitP, p.color, r);
-    else r.hit(hitP, dir, p.type, p.color);
+    else result = r.hit(hitP, dir, p.type, p.color);
     if (p.type === 'decoy') this.addLure(hitP.clone().setY(0), 'decoy');
+    if (result === 'shell') { this.popup(hitP, 'PING!', 'shell'); return; }
+    if (result === 'none') { this.popup(hitP, r.state === 'playdead' ? 'Faking it' : '', 'shell'); return; }
     this.ui.hit(p.color, r.resolve <= 0);
+    const tag = this.score.tag(hitP.distanceTo(this.player.camera.position));
+    this.popup(hitP, tag.long ? `Long shot +${tag.points}` : `+${tag.points}`, this.score.mult > 1 ? 'chain' : '');
     if (!this.firstHit) {
       this.firstHit = true;
       this.hint('hit', r.resolve > 0 ? 'Tagged it! It’ll be back. A couple more hits and it gives up.' : 'Tagged it!');
@@ -855,6 +1023,20 @@ export class Game implements RaccoonWorld, DirectorHost {
     for (const r of this.raccoons) if (r.active && r.pos.distanceTo(this.player.pos) < 14) r.scareNoise();
   }
 
+  private launchRocket() {
+    if (this.rockets <= 0) { this.ui.toast(this.loadout.rockets ? 'Out of bottle rockets for tonight.' : 'Unlock Bottle Rockets at the Trading Post.', 2000); return; }
+    if (this.rocket.flying || this.env.flare > 0.4) return;
+    this.rockets--;
+    audio.play('rocket', { vol: 0.9 });
+    this.rocket.launch(this.player.camera.position.clone().addScaledVector(this.player.forward(), 1).add(new THREE.Vector3(0, -0.3, 0)), new THREE.Vector3(LAYOUT.bounds.x, 13, LAYOUT.bounds.z));
+  }
+
+  private honk() {
+    this.hornT = HORN_COOLDOWN;
+    audio.play('horn', { pos: this.truck.hornPos, vol: 1.6, jitter: 0 });
+    for (const r of this.raccoons) if (r.active && r.pos.distanceTo(this.cooler.pos) < 11) r.scareNoise();
+  }
+
   private updateLuresDrops(dt: number) {
     for (let i = this.lures.length - 1; i >= 0; i--) {
       const l = this.lures[i];
@@ -875,6 +1057,7 @@ export class Game implements RaccoonWorld, DirectorHost {
     if (i < 0) return;
     this.drops.splice(i, 1);
     d.mesh.removeFromParent();
+    if (byPlayer) this.score.recover();
     this.cooler.food = Math.min(100, this.cooler.food + d.amount);
     this.cooler.refreshItems();
     audio.play('chime', { vol: byPlayer ? 0.7 : 0.4 });
@@ -912,14 +1095,17 @@ export class Game implements RaccoonWorld, DirectorHost {
         list.push({ label: `Hold ${E} — duct-tape the ${op.label}`, pos: op.center, range: 1.7, hold: this.loadout.repairTime, act: () => {
           this.tent.setState(op, 'mesh'); audio.play('tape', { pos: op.center, vol: 0.8 });
         } });
-      } else {
-        list.push({ label: `${E} — ${op.state === 'open' ? 'Zip' : 'Unzip'} the ${op.label}`, pos: op.center, range: 1.6, act: () => {
+      } else if (this.player.inTent) {
+        // an open flap hangs rolled up at the top, out of the way of whatever you're shooting at
+        const grip = op.state === 'open' ? op.center.clone().setY(op.v1 + 0.1) : op.center;
+        list.push({ label: `${E} — ${op.state === 'open' ? 'Zip' : 'Unzip'} the ${op.label}`, pos: grip, range: 1.6, slack: op.state === 'open' ? 0.14 : undefined, act: () => {
           this.tent.setState(op, op.state === 'open' ? 'mesh' : 'open');
           audio.play('zipper', { pos: op.center, vol: 0.9 });
           this.tent.impact(op.center, 0.4);
         } });
       }
     }
+    if (this.level.post.id === 'truck' && this.hornT <= 0) list.push({ label: `${E} — Lean on the horn`, pos: this.truck.hornPos, range: 2, act: () => this.honk() });
     const c = this.cooler;
     const cpos = c.pos.clone().setY(0.4);
     if (c.lidTarget > 0) list.push({ label: `${E} — Slam the cooler lid`, pos: cpos, range: 1.9, act: () => { c.lidTarget = 0; audio.play('thunk', { pos: cpos, vol: 1 }); } });
@@ -959,7 +1145,7 @@ export class Game implements RaccoonWorld, DirectorHost {
       const facing = to.dot(fwd) / Math.max(0.01, d);
       if (facing <= 0) continue;
       const off = Math.acos(Math.min(1, facing)); // radians off the crosshair
-      const tol = Math.max(0.09, Math.atan2(0.55, d)); // ~half a metre of slack around the target
+      const tol = Math.max(0.09, Math.atan2(it.slack ?? 0.55, d)); // ~half a metre of slack around the target
       if (off > tol) continue;
       const score = 1 - off / tol - d * 0.01;
       if (score > bs) { bs = score; best = it; }
@@ -1033,7 +1219,8 @@ export class Game implements RaccoonWorld, DirectorHost {
     this.ui.hud({
       clock: ck.time, ampm: ck.ampm,
       wave: w ? w.name : '',
-      waveNum: w ? (w.isBoss ? 'FINAL' : `W${d.waveIndex + 1}/${d.totalWaves - 1}`) : '',
+      waveNum: w ? (w.isBoss ? 'FINAL' : this.run.mode === 'endless' ? `W${d.waveIndex + 1}` : `W${d.waveIndex + 1}/${d.totalWaves - 1}`) : '',
+      score: this.score.total, mult: this.score.mult, rockets: this.rockets,
       food: this.cooler.food, strapped: this.cooler.strap, nerve: this.nerve,
       hopper: this.marker.hopper, hopperMax: this.loadout.hopper, reserve: this.marker.reserve,
       ammo: this.marker.ammo, ammoColor: this.marker.color, specials: this.marker.specials,
@@ -1047,6 +1234,7 @@ export class Game implements RaccoonWorld, DirectorHost {
     inp.ammoBtn.style.display = Object.values(this.marker.specials).some((v) => v > 0) || this.marker.ammo !== 'standard' ? '' : 'none';
     inp.hotdogBtn.style.display = this.loadout.hotdog ? '' : 'none';
     inp.potsBtn.style.display = this.loadout.pots ? '' : 'none';
+    inp.rocketBtn.style.display = this.loadout.rockets ? '' : 'none';
     inp.lightBtn.classList.toggle('on', this.player.flashOn);
   }
 

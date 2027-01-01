@@ -2,8 +2,8 @@
 // NIGHT WATCH — tunable game data
 // ─────────────────────────────────────────────────────────────
 
-export type ArchetypeId = 'visitor' | 'scout' | 'bandit' | 'sneak' | 'tank' | 'acrobat' | 'distraction' | 'boss' | 'squirrel' | 'possum';
-export type Species = 'raccoon' | 'squirrel' | 'possum';
+export type ArchetypeId = 'visitor' | 'scout' | 'bandit' | 'sneak' | 'tank' | 'acrobat' | 'distraction' | 'boss' | 'squirrel' | 'possum' | 'armadillo';
+export type Species = 'raccoon' | 'squirrel' | 'possum' | 'armadillo';
 
 export interface Archetype {
   id: ArchetypeId;
@@ -69,6 +69,10 @@ export const ARCHETYPES: Record<ArchetypeId, Archetype> = {
   possum: {
     id: 'possum', species: 'possum', name: 'Possum', scale: 0.98, walk: 0.85, run: 2.3, resolve: 3, stun: 0.8, knockback: 0.8,
     fear: 0, openTime: 2.0, steal: 8, maxRaids: 2, furA: 0x55524e, furB: 0xe2ded5, mask: 0x1c1a19, eye: 0xfff1c8, pitch: 1.45, loot: 'bread',
+  },
+  armadillo: {
+    id: 'armadillo', species: 'armadillo', name: 'Armadillo', scale: 0.86, walk: 1.35, run: 3.4, resolve: 1, stun: 0.9, knockback: 0.8,
+    fear: 0, openTime: 1.6, steal: 7, maxRaids: 3, furA: 0x8d7c69, furB: 0xc4ab92, mask: 0x3a2f28, eye: 0xff8a5a, pitch: 0.8, loot: 'bread',
   },
 };
 
@@ -162,8 +166,8 @@ export const WAVES: WaveDef[] = [
 
 export type UpgradeId =
   | 'semiauto' | 'hopper' | 'loader' | 'barrel' | 'optics' | 'glow' | 'sticky' | 'burst' | 'decoyRounds'
-  | 'ripstop' | 'coolerLock' | 'tripwire' | 'motion'
-  | 'maglite' | 'extraPaint' | 'hotdog' | 'pots';
+  | 'ripstop' | 'coolerLock' | 'tripwire' | 'motion' | 'snakecan'
+  | 'maglite' | 'extraPaint' | 'hotdog' | 'pots' | 'rockets';
 
 export interface UpgradeDef {
   id: UpgradeId;
@@ -190,10 +194,12 @@ export const UPGRADES: UpgradeDef[] = [
   { id: 'coolerLock', unlock: [1, 2], cat: 'defense', name: 'Cooler Lock', icon: '⊞', costs: [60, 110], desc: ['Bungee lasts 30s (was 16s), raccoons take 4× longer on a strapped lid.', 'Cooler starts each wave strapped; bungee lasts 45s.'] },
   { id: 'tripwire', unlock: [2, 3], cat: 'defense', name: 'Tripwire Traps', icon: '⌇', costs: [90, 110], desc: ['One paint tripwire per wave on the left trail.', 'Adds a second tripwire on the right trail.'] },
   { id: 'motion', unlock: [2], cat: 'defense', name: 'Motion Alarm', icon: '◉', costs: [75], desc: ['Warns about raccoons from 30m away — including sneaks and climbers — with a chime.'] },
+  { id: 'snakecan', unlock: [3, 5], cat: 'defense', name: 'Snake in a Can', icon: '§', costs: [80, 110], desc: ['A prank can in the cooler. The first thief each wave gets a face full of spring snakes and bolts.', 'Two cans per wave.'] },
   { id: 'maglite', unlock: [1, 2], cat: 'utility', name: 'Big Flashlight', icon: '☀', costs: [60, 100], desc: ['Longer, wider beam. Battery lasts 60% longer.', 'Huge beam. Raccoons caught in it freeze longer.'] },
   { id: 'extraPaint', unlock: [1, 2, 3], cat: 'utility', name: 'Extra Paint', icon: '+', costs: [40, 70, 100], desc: ['+40 paintballs per night.', '+80 paintballs per night.', '+130 paintballs per night.'] },
   { id: 'hotdog', unlock: [2], cat: 'utility', name: 'Decoy Hot Dog', icon: '⌒', costs: [65], desc: ['Throw a hot dog (G / 🌭) once per wave. Raccoons swarm it for 7s.'] },
   { id: 'pots', unlock: [1], cat: 'utility', name: 'Pots & Spoon', icon: '♫', costs: [70], desc: ['Bang pots (N / 🔔) twice a night. Every raccoon within 14m bolts.'] },
+  { id: 'rockets', unlock: [4, 5], cat: 'utility', name: 'Bottle Rockets', icon: '✸', costs: [90, 120], desc: ['Two a night (B / 🎆). Lights up the whole camp for 7s and stops every critter in its tracks.', 'Four a night.'] },
 ];
 
 export const PAINT_COLORS: { id: string; name: string; hex: number }[] = [
@@ -230,7 +236,7 @@ export const LAYOUT = {
 
 // ─── Levels: a new post (and a new perspective) each night ──────────────
 
-export type PostId = 'tent' | 'table' | 'camper' | 'stand';
+export type PostId = 'tent' | 'table' | 'camper' | 'stand' | 'truck';
 
 export interface PostDef {
   id: PostId;
@@ -250,6 +256,11 @@ export interface LevelDef {
   newCritter?: string; // what's new this level
   post: PostDef;
   critters: Species[];
+  weather?: 'storm';
+  /** share of the usual food the critters take; below 1 is kinder (default 1) */
+  greed?: number;
+  /** how badly visitors in the tent rattle you; below 1 is kinder (default 1) */
+  spook?: number;
 }
 
 export const POSTS: Record<PostId, PostDef> = {
@@ -260,13 +271,16 @@ export const POSTS: Record<PostId, PostDef> = {
   camper: { id: 'camper', pos: [-7.5, 2.34, 4.5], eye: 1.0, yaw: -0.85, inTent: false },
   // a ladder stand strapped to the big pine east of camp
   stand: { id: 'stand', pos: [6.78, 3.9, 0.82], eye: 1.05, yaw: 1.15, inTent: false },
+  // sitting on the cab roof of Dad's truck, nosed in from the dirt road north of camp
+  truck: { id: 'truck', pos: [1.2, 1.78, -13.5], eye: 1.0, yaw: Math.PI, inTent: false },
 };
 
 export const LEVELS: LevelDef[] = [
-  { level: 1, name: 'The Tent', where: 'Zipped in the tent with the marker. Guard the cooler through the doors and windows.', post: POSTS.tent, critters: ['raccoon'] },
-  { level: 2, name: 'The Picnic Table', where: 'Out in the open, standing on the picnic table next to the cooler. Up close they spook easier, but the big ones will come at you.', newCritter: 'Flying squirrels glide in from the pines. Small, fast, and twitchy.', post: POSTS.table, critters: ['raccoon', 'squirrel'] },
-  { level: 3, name: 'The Camper Roof', where: 'Up on the pop-up camper with a view of the whole camp. The cooler is a long shot from here.', newCritter: 'Possums are slow and stubborn, and the first hit makes them play dead. Don’t waste paint on a possum faking it.', post: POSTS.camper, critters: ['raccoon', 'squirrel', 'possum'] },
-  { level: 4, name: 'The Deer Stand', where: 'Dad’s ladder stand, high in the big pine. Every critter in the county is coming for the cooler.', post: POSTS.stand, critters: ['raccoon', 'squirrel', 'possum'] },
+  { level: 1, name: 'The Tent', where: 'Zipped in the tent with the marker. Guard the cooler through the doors and windows.', post: POSTS.tent, critters: ['raccoon'], greed: 0.6, spook: 0.7 },
+  { level: 2, name: 'The Picnic Table', where: 'Out in the open, standing on the picnic table next to the cooler. Up close they spook easier, but the big ones will come at you.', newCritter: 'Flying squirrels glide in from the pines. Small, fast, and twitchy.', post: POSTS.table, critters: ['raccoon', 'squirrel'], greed: 0.8 },
+  { level: 3, name: 'The Camper Roof', where: 'Up on the pop-up camper with a view of the whole camp. The cooler is a long shot from here.', newCritter: 'Possums are slow and stubborn, and the first hit makes them play dead. Don’t waste paint on a possum faking it.', post: POSTS.camper, critters: ['raccoon', 'squirrel', 'possum'], greed: 0.35 },
+  { level: 4, name: 'The Deer Stand', where: 'Dad’s ladder stand, high in the big pine. Every critter in the county is coming for the cooler.', post: POSTS.stand, critters: ['raccoon', 'squirrel', 'possum'], greed: 0.65 },
+  { level: 5, name: 'Dad’s Truck', where: 'On the cab roof in a thunderstorm, headlights on the cooler. Lightning stops everything cold for a second. Use it.', newCritter: 'Armadillos. Paint pings off the shell, but it makes them jump straight up. Tag one in mid-air.', post: POSTS.truck, critters: ['raccoon', 'possum', 'armadillo'], weather: 'storm', greed: 1.25 },
 ];
 
 /** Which level a given night plays (cycles once the campaign is done, harder each loop). */
@@ -279,10 +293,12 @@ export function wavesForLevel(lv: LevelDef): WaveDef[] {
   const waves: WaveDef[] = WAVES.map((w) => ({ ...w, spawns: w.spawns.map((s) => ({ ...s })) }));
   const hasSq = lv.critters.includes('squirrel');
   const hasPo = lv.critters.includes('possum');
-  if (!hasSq && !hasPo) return waves;
+  const hasAr = lv.critters.includes('armadillo');
+  if (!hasSq && !hasPo && !hasAr) return waves;
   // the opener introduces the newest critter instead of the lone raccoon
   if (lv.level === 2) waves[0] = { ...waves[0], name: 'Gliders', flavor: 'Something just sailed out of the pines.', spawns: [{ type: 'squirrel', at: 0, side: 10 }, { type: 'squirrel', at: 7, side: -60 }, { type: 'squirrel', at: 13, side: 70 }] };
   else if (lv.level === 3) waves[0] = { ...waves[0], name: 'Playing Possum', flavor: 'A pale face in the dark. Hissing.', spawns: [{ type: 'possum', at: 0, side: 0 }, { type: 'squirrel', at: 8, side: -70 }, { type: 'possum', at: 14, side: 80 }] };
+  else if (hasAr) waves[0] = { ...waves[0], name: 'Armor', flavor: 'Something in the headlights just went clank.', spawns: [{ type: 'armadillo', at: 0, side: 160 }, { type: 'armadillo', at: 9, side: 100 }] };
   else if (lv.level >= 4) waves[0] = { ...waves[0], name: 'Up a Tree', flavor: 'They all know where the cooler is.', spawns: [{ type: 'visitor', at: 0, side: 0 }, { type: 'squirrel', at: 5, side: -50 }, { type: 'possum', at: 10, side: 60 }] };
   for (let i = 1; i < waves.length; i++) {
     const w = waves[i];
@@ -292,6 +308,8 @@ export function wavesForLevel(lv: LevelDef): WaveDef[] {
     const nPo = hasPo ? (i >= 3 ? 2 : 1) : 0;
     for (let k = 0; k < nSq; k++) add.push({ type: 'squirrel', at: Math.round(lastAt * ((k + 0.5) / nSq)) + 2, side: (35 + k * 97 + i * 61) % 360 });
     for (let k = 0; k < nPo; k++) add.push({ type: 'possum', at: Math.round(lastAt * ((k + 1) / (nPo + 1))), side: (200 + k * 113 + i * 37) % 360 });
+    const nAr = hasAr ? 2 + Math.floor(i / 2) : 0;
+    for (let k = 0; k < nAr; k++) add.push({ type: 'armadillo', at: Math.round(lastAt * ((k + 0.5) / nAr)) + 1, side: (110 + k * 131 + i * 49) % 360 });
     w.spawns = [...w.spawns, ...add].sort((a, b) => a.at - b.at);
   }
   return waves;
