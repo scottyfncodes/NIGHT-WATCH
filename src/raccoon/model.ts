@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Archetype } from '../config';
-import { rng, glowTexture } from '../textures';
+import { rng, glowTexture, thiefTexture } from '../textures';
 
 function colored(geo: THREE.BufferGeometry, color: number | ((p: THREE.Vector3) => number), jitter = 0.12, seed = 1) {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -30,6 +30,7 @@ const merge = (gs: THREE.BufferGeometry[]) => {
 interface Geos { torso: THREE.BufferGeometry; head: THREE.BufferGeometry; legF: THREE.BufferGeometry; legB: THREE.BufferGeometry; tail: THREE.BufferGeometry }
 const cache = new Map<string, Geos>();
 let glowTex: THREE.Texture | null = null;
+let thiefTex: THREE.Texture | null = null;
 
 function buildGeos(a: Archetype): Geos {
   const key = a.id;
@@ -37,6 +38,7 @@ function buildGeos(a: Archetype): Geos {
   if (hit) return hit;
   if (a.species === 'squirrel') { const g = buildSquirrel(a); cache.set(key, g); return g; }
   if (a.species === 'possum') { const g = buildPossum(a); cache.set(key, g); return g; }
+  if (a.species === 'armadillo') { const g = buildArmadillo(a); cache.set(key, g); return g; }
   const lanky = a.id === 'acrobat' ? 1.18 : 1;
   const bulk = a.id === 'tank' || a.id === 'boss' ? 1.18 : 1;
   // torso (hip origin at 0,0,0 → children offset so hips are pivot)
@@ -264,6 +266,70 @@ function buildPossum(a: Archetype): Geos {
   return { torso, head, legF, legB, tail };
 }
 
+/** Nine-banded armadillo: domed shell with dark seams, donkey ears, long pink snout, ringed tail. */
+function buildArmadillo(a: Archetype): Geos {
+  // the shell is one dome whose colour steps in bands along its length
+  const band = (p: THREE.Vector3) => (p.y < -0.09 ? a.furB : Math.abs(p.z - 0.1) < 0.16 && Math.abs(((p.z + 1) * 22) % 1) < 0.34 ? a.mask : p.z > 0.26 || p.z < -0.06 ? a.furA : 0xa08e79);
+  const shell = new THREE.SphereGeometry(0.25, 20, 30);
+  shell.rotateX(Math.PI / 2);
+  shell.scale(0.95, 1.0, 1.34);
+  shell.translate(0, 0.02, 0.1);
+  const skirt = new THREE.SphereGeometry(0.255, 18, 6, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.14);
+  skirt.scale(1.02, 1, 1.38);
+  skirt.translate(0, 0.0, 0.1);
+  const torso = merge([colored(shell, band, 0.08, 100), colored(skirt, a.mask, 0.08, 101)]);
+
+  const parts: THREE.BufferGeometry[] = [];
+  const skull = new THREE.SphereGeometry(0.1, 14, 10);
+  skull.scale(0.95, 0.9, 1.25);
+  skull.translate(0, -0.03, 0.06);
+  parts.push(colored(skull, (p) => (p.y > -0.01 ? a.furA : a.furB), 0.08, 102));
+  const snout = new THREE.CylinderGeometry(0.026, 0.062, 0.24, 9);
+  snout.rotateX(Math.PI / 2 + 0.2);
+  snout.translate(0, -0.06, 0.25);
+  parts.push(colored(snout, a.furB, 0.06, 103));
+  const nose = new THREE.SphereGeometry(0.029, 8, 6);
+  nose.translate(0, -0.085, 0.37);
+  parts.push(colored(nose, 0xd98f86, 0, 104));
+  for (const sd of [-1, 1]) {
+    const ear = new THREE.ConeGeometry(0.042, 0.19, 8);
+    ear.scale(1, 1, 0.45);
+    ear.rotateZ(-sd * 0.22);
+    ear.translate(sd * 0.052, 0.12, 0.0);
+    parts.push(colored(ear, (p) => (p.z > 0.006 ? 0xd9a592 : a.furA), 0.05, 105));
+    const eye = new THREE.SphereGeometry(0.017, 8, 6);
+    eye.translate(sd * 0.072, -0.01, 0.14);
+    parts.push(colored(eye, 0x050505, 0, 106));
+  }
+  const head = merge(parts);
+  const legF = legGeoFor(0.2, 0.042, a.furA, a.furB, 0x3a2f28, 110);
+  const legB = legGeoFor(0.24, 0.05, a.furA, a.furB, 0x3a2f28, 112);
+  const tp: THREE.BufferGeometry[] = [];
+  const segs = 8, tlen = 0.5;
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs;
+    const seg = new THREE.CylinderGeometry(0.05 - t1 * 0.042, 0.05 - t0 * 0.042, tlen / segs + 0.006, 8);
+    seg.rotateX(-Math.PI / 2 + 0.3);
+    seg.translate(0, -(t0 + 0.5 / segs) * 0.15 - 0.03, -(t0 + 0.5 / segs) * tlen);
+    tp.push(colored(seg, i % 2 ? a.mask : a.furA, 0.06, 120 + i));
+  }
+  return { torso, head, legF, legB, tail: merge(tp) };
+}
+
+/** Moonlight caught in the fur: a cool edge that lifts every critter off the dark forest. Shared by all of them. */
+export const rimLight = { value: new THREE.Color(0x000000) };
+function addRim(mat: THREE.MeshStandardMaterial) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRim = rimLight;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uRim;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        float rimK = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 2.2);
+        totalEmissiveRadiance += uRim * (rimK + 0.10) * (0.45 + 0.55 * clamp(normal.y + 0.35, 0.0, 1.0));`);
+  };
+  mat.customProgramCacheKey = () => 'critter-rim';
+}
+
 export class RaccoonModel {
   root = new THREE.Group();
   body = new THREE.Group();
@@ -274,6 +340,8 @@ export class RaccoonModel {
   mouth = new THREE.Group();
   mat: THREE.MeshStandardMaterial;
   eyeMat: THREE.SpriteMaterial;
+  /** Marker over anyone making off with food, visible through trees and tents. */
+  thief: THREE.Sprite;
   splats: THREE.Mesh[] = [];
   phase = Math.random() * 10;
   look = new THREE.Vector2();
@@ -288,7 +356,15 @@ export class RaccoonModel {
     const g = buildGeos(arch);
     this.scale = arch.scale;
     this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, emissive: 0x000000 });
+    addRim(this.mat);
     if (!glowTex) glowTex = glowTexture();
+    if (!thiefTex) thiefTex = thiefTexture();
+    this.thief = new THREE.Sprite(new THREE.SpriteMaterial({ map: thiefTex, transparent: true, depthTest: false, depthWrite: false, fog: false, sizeAttenuation: false, toneMapped: false }));
+    this.thief.scale.set(0.055, 0.055, 1);
+    this.thief.position.y = 0.95;
+    this.thief.renderOrder = 5;
+    this.thief.visible = false;
+    this.root.add(this.thief);
     this.eyeMat = new THREE.SpriteMaterial({ map: glowTex, color: arch.eye, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, opacity: 0.3 });
 
     this.root.add(this.body);
@@ -302,7 +378,7 @@ export class RaccoonModel {
     const head = new THREE.Mesh(g.head, this.mat);
     head.castShadow = true;
     this.headPivot.add(head);
-    const [ex, ey, ez] = arch.species === 'squirrel' ? [0.074, 0.03, 0.2] : arch.species === 'possum' ? [0.05, 0.025, 0.205] : [0.054, 0.027, 0.222];
+    const [ex, ey, ez] = arch.species === 'squirrel' ? [0.074, 0.03, 0.2] : arch.species === 'possum' ? [0.05, 0.025, 0.205] : arch.species === 'armadillo' ? [0.078, -0.008, 0.155] : [0.054, 0.027, 0.222];
     for (const s of [-1, 1]) {
       const e = new THREE.Sprite(this.eyeMat);
       e.position.set(s * ex, ey, ez);
@@ -379,7 +455,7 @@ export class RaccoonModel {
   /**
    * Procedural animation. speed: m/s ground speed. Flags drive poses.
    */
-  animate(dt: number, t: number, o: { speed: number; stand: number; reach: number; stun: number; tailUp: number; sniff: number; lookYaw: number; lookPitch: number; crouch: number; dead?: number; glide?: number }) {
+  animate(dt: number, t: number, o: { speed: number; stand: number; reach: number; stun: number; tailUp: number; sniff: number; lookYaw: number; lookPitch: number; crouch: number; dead?: number; glide?: number; hop?: number }) {
     const s = this.scale;
     const gaitSpeed = o.speed / s;
     this.phase += dt * (3 + gaitSpeed * 5.5);
@@ -421,6 +497,13 @@ export class RaccoonModel {
       this.body.rotation.x = 0.15;
       this.tailPivot.rotation.x = 0.5;
     } else this.legs.forEach((l) => { l.rotation.z = 0; });
+    // startled armadillo: bolt upright in mid-air, belly out, legs going everywhere
+    const hop = o.hop ?? 0;
+    if (hop > 0) {
+      this.body.rotation.x = -0.95 * hop;
+      this.legs.forEach((l, i) => { l.rotation.x = (i < 2 ? -0.9 : 0.5) + Math.sin(t * 38 + i * 1.9) * 0.6; l.rotation.z = (i % 2 ? -1 : 1) * 0.55 * hop; });
+      this.tailPivot.rotation.x = 0.9;
+    }
     // playing dead: flopped on its side, legs stiff, tongue out (well, nearly)
     this.dead += ((o.dead ?? 0) - this.dead) * Math.min(1, dt * 9);
     if (this.dead > 0.01) {
@@ -443,6 +526,7 @@ export class RaccoonModel {
   dispose() {
     this.mat.dispose();
     this.eyeMat.dispose();
+    this.thief.material.dispose();
     for (const sp of this.splats) { sp.geometry.dispose(); (sp.material as THREE.Material).dispose(); }
   }
 }

@@ -27,6 +27,8 @@ export class Director {
   bossTimer = 0;
   queue: (SpawnDef & { warned: boolean; spawned: boolean })[] = [];
   waves: WaveDef[] = WAVES;
+  /** Endless nights: builds the next wave on demand instead of ending at sunrise. */
+  extend: ((i: number) => WaveDef) | null = null;
   clearTimer = 0;
   sunriseT = 0;
   bossGoneT = 0;
@@ -36,6 +38,12 @@ export class Director {
 
   get wave(): WaveDef { return this.waves[this.waveIndex]; }
   get totalWaves() { return this.waves.length; }
+
+  /** The wave at index i, generating it first on an endless night. */
+  private waveAt(i: number): WaveDef | undefined {
+    if (!this.waves[i] && this.extend) this.waves[i] = this.extend(i);
+    return this.waves[i];
+  }
 
   start() {
     this.waveIndex = 0;
@@ -67,7 +75,7 @@ export class Director {
 
   startWave(i: number) {
     this.waveIndex = i;
-    const w = this.wave;
+    const w = this.waveAt(i)!;
     this.phase = 'wave';
     this.waveTime = 0;
     this.clearTimer = 0;
@@ -132,6 +140,7 @@ export class Director {
         if (this.clearTimer > 1.4) {
           this.phase = 'breather';
           this.breather = this.waveIndex === 0 ? 5 : 6;
+          this.waveAt(this.waveIndex + 1);
           this.host.onWaveClear(w, this.waveIndex);
         }
       } else this.clearTimer = 0;

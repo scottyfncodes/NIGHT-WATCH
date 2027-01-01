@@ -329,3 +329,46 @@ export function grainDataURL(): string {
   g.putImageData(img, 0, 0);
   return c.toDataURL();
 }
+
+/** Amber caret that floats over a thief. */
+export function thiefTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  g.lineJoin = 'round';
+  g.beginPath();
+  g.moveTo(12, 16); g.lineTo(52, 16); g.lineTo(32, 50); g.closePath();
+  g.lineWidth = 10; g.strokeStyle = 'rgba(7,13,20,0.85)'; g.stroke();
+  g.fillStyle = '#ffb04a'; g.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Two wheel ruts through pine straw, fading out at the edges. */
+export function dirtRoadTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 512;
+  const g = c.getContext('2d')!;
+  const r = rng(1984);
+  const wash = g.createLinearGradient(0, 0, 128, 0);
+  wash.addColorStop(0, 'rgba(104,78,54,0)'); wash.addColorStop(0.2, 'rgba(104,78,54,0.9)');
+  wash.addColorStop(0.8, 'rgba(104,78,54,0.9)'); wash.addColorStop(1, 'rgba(104,78,54,0)');
+  g.fillStyle = wash; g.fillRect(0, 0, 128, 512);
+  for (const x of [38, 90]) for (let y = 0; y < 512; y += 3) {
+    g.fillStyle = `rgba(${52 + r() * 16},${36 + r() * 12},${24 + r() * 8},0.6)`;
+    g.fillRect(x - 9 + Math.sin(y * 0.03) * 2 + r() * 3, y, 16 + r() * 4, 4);
+  }
+  for (let i = 0; i < 500; i++) {
+    g.fillStyle = r() < 0.5 ? 'rgba(150,112,72,0.45)' : 'rgba(40,28,18,0.4)';
+    g.fillRect(14 + r() * 100, r() * 512, 1 + r() * 5, 1);
+  }
+  // both ends melt into the forest floor
+  g.globalCompositeOperation = 'destination-in';
+  const ends = g.createLinearGradient(0, 0, 0, 512);
+  ends.addColorStop(0, 'rgba(0,0,0,0)'); ends.addColorStop(0.15, '#000'); ends.addColorStop(0.85, '#000'); ends.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = ends; g.fillRect(0, 0, 128, 512);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}

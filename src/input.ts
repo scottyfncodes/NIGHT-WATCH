@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type Action = 'reload' | 'flash' | 'interact' | 'ammo' | 'hotdog' | 'pots' | 'pause';
+export type Action = 'reload' | 'flash' | 'interact' | 'ammo' | 'hotdog' | 'pots' | 'rocket' | 'pause';
 
 export const isTouch = () =>
   typeof window !== 'undefined' && (('ontouchstart' in window) || navigator.maxTouchPoints > 0) && matchMedia('(pointer: coarse)').matches;
@@ -27,6 +27,7 @@ export class Input {
   ammoBtn: HTMLElement;
   hotdogBtn: HTMLElement;
   potsBtn: HTMLElement;
+  rocketBtn: HTMLElement;
   lightBtn: HTMLElement;
   reloadBtn: HTMLElement;
   aimBtn: HTMLElement;
@@ -45,6 +46,7 @@ export class Input {
       if (k === 'KeyQ' || k === 'Digit2') this.actions.push('ammo');
       if (k === 'KeyG') this.actions.push('hotdog');
       if (k === 'KeyN') this.actions.push('pots');
+      if (k === 'KeyB') this.actions.push('rocket');
       if (k === 'Escape' || k === 'KeyP') this.actions.push('pause');
     });
     window.addEventListener('keyup', (e) => {
@@ -91,12 +93,14 @@ export class Input {
       <button class="tbtn ammo" data-act="ammo" aria-label="Switch ammo"><span>AMMO</span></button>
       <button class="tbtn gadget hotdog" data-act="hotdog" aria-label="Throw hot dog"><span>🌭</span></button>
       <button class="tbtn gadget pots" data-act="pots" aria-label="Bang pots"><span>🔔</span></button>
+      <button class="tbtn gadget rocket" data-act="rocket" aria-label="Launch a bottle rocket"><span>🎆</span></button>
     `;
     overlay.appendChild(this.touchRoot);
     this.useBtn = this.touchRoot.querySelector('.use')!;
     this.ammoBtn = this.touchRoot.querySelector('.ammo')!;
     this.hotdogBtn = this.touchRoot.querySelector('.hotdog')!;
     this.potsBtn = this.touchRoot.querySelector('.pots')!;
+    this.rocketBtn = this.touchRoot.querySelector('.rocket')!;
     this.lightBtn = this.touchRoot.querySelector('.light')!;
     this.reloadBtn = this.touchRoot.querySelector('.reload')!;
     this.aimBtn = this.touchRoot.querySelector('.aim')!;

@@ -41,7 +41,8 @@ export type SoundName =
   | 'chitter' | 'chitter2' | 'chitter3' | 'growl' | 'roar' | 'can' | 'scratch' | 'crinkle'
   | 'rustle' | 'crack' | 'step' | 'owl' | 'zipper' | 'lid' | 'thunk' | 'swish' | 'heart'
   | 'clang' | 'sting' | 'bossSting' | 'sunrise' | 'bird' | 'beep' | 'snore' | 'click'
-  | 'buy' | 'flash' | 'tear' | 'tape' | 'drop' | 'trap' | 'thump' | 'chime' | 'lose' | 'eat';
+  | 'buy' | 'flash' | 'tear' | 'tape' | 'drop' | 'trap' | 'thump' | 'chime' | 'lose' | 'eat'
+  | 'ping' | 'boing' | 'horn' | 'thunder' | 'rocket' | 'pop' | 'star';
 
 export class AudioEngine {
   ctx: AudioContext | null = null;
@@ -56,6 +57,7 @@ export class AudioEngine {
   private windGain!: GainNode;
   private droneGain!: GainNode;
   private radioGain!: GainNode;
+  private rainGain!: GainNode;
   private nextOwl = 12;
   private nextCrack = 6;
   private nextSnore = 8;
@@ -65,6 +67,7 @@ export class AudioEngine {
   ambience = 0.8;
   radioOn = false;
   dayMix = 0;
+  storm = false;
   camper = new THREE.Vector3(-7.5, 1.2, 4.5);
 
   unlock() {
@@ -380,7 +383,46 @@ export class AudioEngine {
     }, 0.45);
     this.mk('trap', 0.5, (t) => Math.sin(TAU * (180 - 80 * t) * t) * Math.exp(-t / 0.15) + (t > 0.04 ? noise() * Math.exp(-(t - 0.04) / 0.05) : 0));
 
+    // ── Level 5 and the gadgets ──
+    this.mk('ping', 0.5, (t) => {
+      // paint off a shell: short, bright and a little comic
+      const f = 1900 + 500 * Math.exp(-t * 30);
+      return Math.sin(TAU * f * t) * Math.exp(-t / 0.09) + 0.5 * Math.sin(TAU * 3170 * t) * Math.exp(-t / 0.05) + noise() * Math.exp(-t / 0.006);
+    }, 0.7);
+    this.mk('boing', 0.5, (t) => {
+      const ph = TAU * (170 * t + 260 * t * t) + 3.2 * Math.sin(TAU * 17 * t) * Math.exp(-t / 0.22);
+      return (Math.sin(ph) + 0.35 * Math.sin(2 * ph)) * env(t, 0.004, 0.17);
+    }, 0.6);
+    {
+      const lp = new Biquad('lp', 2200, 1.1);
+      this.mk('horn', 1.0, (t) => {
+        const saw = (f: number) => ((f * t) % 1) * 2 - 1;
+        const gate = Math.min(1, t / 0.015) * (t < 0.78 ? 1 : Math.exp(-(t - 0.78) / 0.05));
+        return lp.run(saw(349) + saw(440) * 0.9 + saw(351) * 0.5) * gate;
+      }, 0.7);
+      const lp2 = new Biquad('lp', 240, 0.8);
+      const rolls = [0, 0.35, 0.8, 1.5, 2.3].map((at, k) => ({ at, amp: [1, 0.55, 0.75, 0.4, 0.25][k] }));
+      this.mk('thunder', 4.2, (t) => {
+        let a = 0;
+        for (const q of rolls) if (t > q.at) a += q.amp * Math.exp(-(t - q.at) / 0.55);
+        lp2.set('lp', 110 + 900 * Math.exp(-t * 5), 0.8);
+        return lp2.run(noise()) * a + Math.sin(TAU * 38 * t) * a * 0.35;
+      });
+      const bp = new Biquad('bp', 1800, 1.2);
+      this.mk('rocket', 0.9, (t) => {
+        bp.set('bp', 900 + 2600 * (t / 0.9), 1.2);
+        return bp.run(noise()) * Math.min(1, t / 0.05) * (1 - t / 0.95) + Math.sin(TAU * (900 + 1500 * t) * t) * 0.25 * (1 - t / 0.9);
+      }, 0.7);
+      const lp3 = new Biquad('lp', 1500);
+      this.mk('pop', 1.1, (t) => lp3.run(noise()) * env(t, 0.001, 0.07) * 1.4 + (Math.random() < 0.05 * Math.exp(-t * 2) ? noise() : 0) * 0.6 * (t > 0.12 ? 1 : 0));
+    }
+    this.mk('star', 0.7, (t) => Math.sin(TAU * 988 * t) * Math.exp(-t / 0.12) + (t > 0.07 ? Math.sin(TAU * 1480 * (t - 0.07)) * Math.exp(-(t - 0.07) / 0.25) : 0), 0.4);
+
     // ── Ambience loops ──
+    {
+      const lp = new Biquad('lp', 5200, 0.6), hp = new Biquad('hp', 420, 0.6);
+      this.mk('rain', 5, () => hp.run(lp.run(noise() * 0.5 + (Math.random() < 0.004 ? noise() * 3 : 0))), 0.5);
+    }
     this.mk('crickets', 4, (t) => {
       // chirp every ~0.55s; each chirp = 3 pulses of 4.6kHz
       const period = 0.5;
@@ -470,6 +512,7 @@ export class AudioEngine {
     this.startLoop('crickets', this.cricketGain, 0.1, 1.13, -0.2);
     this.cicadaGain = this.startLoop('cicada', this.amb, 0.25, 1, 0.3);
     this.windGain = this.startLoop('wind', this.amb, 0.55);
+    this.rainGain = this.startLoop('rain', this.amb, 0.0);
     this.droneGain = this.startLoop('drone', this.amb, 0.0);
     this.radioGain = this.startLoop('radio', this.radioBus, 0.0);
   }
@@ -479,8 +522,10 @@ export class AudioEngine {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     const radioDuck = this.radioOn ? 0.35 : 1;
-    this.cricketGain.gain.setTargetAtTime((1 - danger * 0.85) * (1 - this.dayMix) * radioDuck, now, 0.4);
-    this.cicadaGain.gain.setTargetAtTime(0.25 * (1 - tension * 0.7) * (1 - this.dayMix) * radioDuck, now, 1);
+    const dry = this.storm ? 0 : 1;
+    this.rainGain.gain.setTargetAtTime(this.storm ? 0.5 * (1 - this.dayMix * 0.8) : 0, now, 0.8);
+    this.cricketGain.gain.setTargetAtTime(dry * (1 - danger * 0.85) * (1 - this.dayMix) * radioDuck, now, 0.4);
+    this.cicadaGain.gain.setTargetAtTime(dry * 0.25 * (1 - tension * 0.7) * (1 - this.dayMix) * radioDuck, now, 1);
     this.droneGain.gain.setTargetAtTime(tension * 0.35 * radioDuck, now, 1.2);
     this.windGain.gain.setTargetAtTime((0.45 + tension * 0.25) * radioDuck, now, 1.5);
     this.radioGain.gain.setTargetAtTime(this.radioOn ? 0.5 : 0, now, 0.1);
@@ -539,7 +584,7 @@ export class AudioEngine {
     const rnd = (r: number) => new THREE.Vector3((Math.random() - 0.5) * r * 2, 6 + Math.random() * 8, (Math.random() - 0.5) * r * 2);
     if (this.nextOwl <= 0) {
       this.nextOwl = 18 + Math.random() * 26;
-      if (this.dayMix < 0.5) this.play('owl', { pos: rnd(40), vol: 0.5, jitter: 0.03 });
+      if (this.dayMix < 0.5 && !this.storm) this.play('owl', { pos: rnd(40), vol: 0.5, jitter: 0.03 });
     }
     if (this.nextCrack <= 0) {
       this.nextCrack = 7 + Math.random() * 14 - nightProgress * 4;

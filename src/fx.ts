@@ -129,3 +129,68 @@ export class WatcherEyes {
   }
   clear() { for (const p of this.pairs) { p.g.removeFromParent(); p.mat.dispose(); } this.pairs = []; }
 }
+
+/** Spring snakes out of a prank can: three coils that leap from the cooler and flop on the ground. */
+export class PopSnakes {
+  private snakes: { mesh: THREE.Mesh; vel: THREE.Vector3; spin: THREE.Vector3; life: number }[] = [];
+  private geo: THREE.BufferGeometry | null = null;
+  private mats = [0xff2e88, 0x8dff3a, 0xffe23b].map((c) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.35, roughness: 0.7 }));
+  constructor(private scene: THREE.Scene) {}
+  burst(at: THREE.Vector3) {
+    if (!this.geo) {
+      const coil = Array.from({ length: 44 }, (_, i) => new THREE.Vector3(Math.cos(i * 0.9) * 0.05, i * 0.017, Math.sin(i * 0.9) * 0.05));
+      this.geo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coil), 110, 0.022, 5).translate(0, -0.36, 0);
+    }
+    this.mats.forEach((mat, k) => {
+      const mesh = new THREE.Mesh(this.geo!, mat);
+      mesh.position.copy(at).setY(0.5);
+      const a = (k / 3) * Math.PI * 2 + Math.random();
+      this.scene.add(mesh);
+      this.snakes.push({ mesh, vel: new THREE.Vector3(Math.cos(a) * 1.5, 5 + Math.random() * 1.4, Math.sin(a) * 1.5), spin: new THREE.Vector3(Math.random() * 6 - 3, 0, Math.random() * 6 - 3), life: 3.2 });
+    });
+  }
+  update(dt: number) {
+    for (let i = this.snakes.length - 1; i >= 0; i--) {
+      const s = this.snakes[i];
+      s.life -= dt;
+      if (s.life <= 0) { s.mesh.removeFromParent(); this.snakes.splice(i, 1); continue; }
+      s.vel.y -= 11 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.mesh.scale.y = 1 + Math.sin(s.life * 24) * 0.22 * Math.min(1, s.life);
+      if (s.mesh.position.y < 0.08) {
+        s.mesh.position.y = 0.08;
+        s.vel.set(s.vel.x * 0.4, Math.abs(s.vel.y) * 0.3, s.vel.z * 0.4);
+        s.spin.multiplyScalar(0.3);
+        s.mesh.rotation.z += (Math.PI / 2 - s.mesh.rotation.z) * 0.5;
+      }
+      s.mesh.rotation.x += s.spin.x * dt;
+      s.mesh.rotation.z += s.spin.z * dt;
+    }
+  }
+  clear() { for (const s of this.snakes) s.mesh.removeFromParent(); this.snakes = []; }
+}
+
+/** One bottle rocket at a time: a fizzing streak, then a burst that hangs over camp. Returns true on the frame it bursts. */
+export class BottleRocket {
+  private t = -1;
+  private from = new THREE.Vector3();
+  private to = new THREE.Vector3();
+  private p = new THREE.Vector3();
+  constructor(private particles: Particles) {}
+  get flying() { return this.t >= 0; }
+  launch(from: THREE.Vector3, to: THREE.Vector3) { this.from.copy(from); this.to.copy(to); this.t = 0; }
+  update(dt: number): boolean {
+    if (this.t < 0) return false;
+    this.t += dt / 0.85;
+    this.p.lerpVectors(this.from, this.to, Math.min(1, this.t));
+    this.p.x += Math.sin(this.t * 30) * 0.12;
+    this.particles.burst(this.p, DOWN, 0xffc46a, 2, 1.2);
+    if (this.t < 1) return false;
+    this.t = -1;
+    for (const c of [0xff2e88, 0xffe23b, 0x2fd8ff]) this.particles.burst(this.to, ZERO, c, 45, 6.5);
+    return true;
+  }
+  clear() { this.t = -1; }
+}
+const DOWN = new THREE.Vector3(0, -1, 0);
+const ZERO = new THREE.Vector3();

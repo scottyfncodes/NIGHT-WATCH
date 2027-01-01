@@ -6,11 +6,15 @@ import { Cooler, Campsite, LootKind, makeLoot, Lantern } from '../world/campsite
 import { Environment } from '../world/environment';
 import { Loadout } from '../save';
 import { audio, SoundName } from '../audio';
+import { aroundTent, TENT_KEEP_OUT } from './path';
 
 export type RState =
   | 'enter' | 'lurk' | 'peek' | 'investigate' | 'sneak' | 'approach' | 'distract' | 'attack' | 'charge'
   | 'steal' | 'retreat' | 'stunned' | 'escape' | 'frozen' | 'climb' | 'roof' | 'enterTent' | 'inside'
-  | 'exitTent' | 'bossIntro' | 'playdead' | 'gone';
+  | 'exitTent' | 'bossIntro' | 'playdead' | 'hop' | 'gone';
+
+/** What a paintball did: counted, pinged off a shell, or wasted on someone faking it. */
+export type HitResult = 'tag' | 'shell' | 'none';
 
 export interface Lure { pos: THREE.Vector3; time: number; radius: number; kind: 'decoy' | 'hotdog'; mesh?: THREE.Object3D }
 export interface DroppedLoot { kind: LootKind; amount: number; pos: THREE.Vector3; mesh: THREE.Object3D; time: number; claimed: Raccoon | null }
@@ -28,6 +32,8 @@ export interface RaccoonWorld {
   drops: DroppedLoot[];
   raccoons: Raccoon[];
   speedScale: number;
+  /** tonight's share of the usual haul: the first nights go easier on you */
+  greed: number;
   isInBeam(p: THREE.Vector3): boolean;
   isLit(p: THREE.Vector3): boolean;
   addNerve(n: number): void;
@@ -38,6 +44,8 @@ export interface RaccoonWorld {
   onBreach(r: Raccoon, op: Opening): void;
   onBossCommand(r: Raccoon): void;
   onBossHalf(r: Raccoon): void;
+  /** Springs a snake can on whoever just opened the cooler. False when there are none left. */
+  popSnakes(r: Raccoon): boolean;
   hint(id: string, text: string): void;
   scene: THREE.Scene;
 }
@@ -45,7 +53,10 @@ export interface RaccoonWorld {
 const UP = new THREE.Vector3(0, 1, 0);
 const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
+const tmp3 = new THREE.Vector3();
 let uid = 0;
+const HOP_SECONDS = 1.25;
+const HOP_HEIGHT = 1.5;
 
 const VOICE: Record<ArchetypeId, SoundName[]> = {
   visitor: ['chitter', 'chitter2'],
@@ -58,6 +69,7 @@ const VOICE: Record<ArchetypeId, SoundName[]> = {
   boss: ['growl', 'chitter3'],
   squirrel: ['chitter2', 'chitter2'],
   possum: ['growl'],
+  armadillo: ['growl', 'scratch'],
 };
 
 export class Raccoon {
@@ -112,6 +124,9 @@ export class Raccoon {
   investigated = false;
   stuckT = 0;
   scares = 0;
+  shellHits = 0;
+  /** longer freeze than the flashlight's (lightning, bottle rockets) */
+  freezeFor = 0;
 
   constructor(type: ArchetypeId, public w: RaccoonWorld, side: number, role?: string) {
     this.def = ARCHETYPES[type];
@@ -136,6 +151,22 @@ export class Raccoon {
     this.vel.multiplyScalar(0.3);
     this.setState('playdead');
     this.w.hint('possum', 'It’s playing possum. Paint won’t count while it’s faking it, so wait for it to get back up.');
+  }
+
+  /** Nine-banded armadillos really do this: startled, they jump straight up. */
+  private startHop() {
+    if (this.carrying) this.w.dropLoot(this);
+    this.vel.set(0, 0, 0);
+    this.setState('hop');
+    audio.play('boing', { pos: this.pos, vol: 0.8 });
+    this.w.hint('armadillo', 'Paint pings off the shell, but it made it jump. Tag it while it’s in the air!');
+  }
+
+  /** Lightning and bottle rockets stop everyone mid-step. */
+  dazzle(seconds: number) {
+    if (this.isBoss || !['enter', 'lurk', 'sneak', 'approach', 'investigate', 'frozen'].includes(this.state) || this.airborne > 0) return;
+    this.freezeFor = seconds;
+    this.setState('frozen');
   }
 
   /** Flying squirrels arrive from the treetops. */
@@ -241,10 +272,11 @@ export class Raccoon {
   }
 
   private moveToward(dest: THREE.Vector3, speed: number, dt: number, avoidTent = true, face = true): boolean {
-    const d = tmp.set(dest.x - this.pos.x, 0, dest.z - this.pos.z);
-    const dist = d.length();
+    const dist = Math.hypot(dest.x - this.pos.x, dest.z - this.pos.z);
     if (dist < 0.12) { this.speed = 0; return true; }
-    d.divideScalar(dist);
+    const next = aroundTent(this.pos, dest);
+    const goal = tmp3.set(next.x, 0, next.z);
+    const d = tmp.set(goal.x - this.pos.x, 0, goal.z - this.pos.z).normalize();
     // steering: avoid trees, props and the tent body
     const avoid = tmp2.set(0, 0, 0);
     const R = 0.35 * this.def.scale;
@@ -295,7 +327,7 @@ export class Raccoon {
     const before = this.pos.clone();
     this.pos.addScaledVector(d, step);
     // progress toward the destination; if none for a while we're stuck
-    const progress = before.distanceTo(dest) - this.pos.distanceTo(dest);
+    const progress = before.distanceTo(goal) - this.pos.distanceTo(goal);
     if (progress < step * 0.15) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt * 2);
     if (this.stuckT > 2.5) this.stuckT = 0;
     this.speed = speed;
@@ -420,14 +452,20 @@ export class Raccoon {
   }
 
   // ─── combat ─────────────────────────────────────────────
-  hit(point: THREE.Vector3, dir: THREE.Vector3, ammo: AmmoType, color: number) {
-    if (this.removed) return;
+  hit(point: THREE.Vector3, dir: THREE.Vector3, ammo: AmmoType, color: number): HitResult {
+    if (this.removed) return 'none';
+    // on the ground an armadillo is all shell; keep hitting it and the third one rattles it loose
+    if (this.species === 'armadillo' && ammo !== 'burst' && !['hop', 'stunned', 'escape'].includes(this.state) && ++this.shellHits < 3) {
+      audio.play('ping', { pos: point, vol: 0.9 });
+      this.startHop();
+      return 'shell';
+    }
     this.model.addSplat(point, color, ammo === 'glow');
-    if (this.state === 'escape') return;
+    if (this.state === 'escape') return 'none';
     if (this.state === 'playdead') {
       // faking it: the paint sticks, but it doesn't flinch
       audio.play('hitfur', { pos: point, vol: 0.5 });
-      return;
+      return 'none';
     }
     const L = this.w.loadout;
     if (ammo === 'glow') this.glow = L.glowTime;
@@ -459,7 +497,7 @@ export class Raccoon {
       if (this.resolve <= 0) {
         this.stun = 1.2;
         this.setState('stunned');
-        return;
+        return 'tag';
       }
       if (this.hitsSinceStagger >= 4) {
         this.hitsSinceStagger = 0;
@@ -469,12 +507,12 @@ export class Raccoon {
         this.vel.multiplyScalar(0.5);
         this.model.stunWobble = 0.6;
       }
-      return;
+      return 'tag';
     }
     if (this.species === 'possum' && this.resolve > 0 && (this.playedDead === 0 || Math.random() < 0.35)) {
       this.vel.multiplyScalar(0.4);
       this.playDead(3.5 + Math.random() * 1.5);
-      return;
+      return 'tag';
     }
     this.stun = this.def.stun;
     if (this.state === 'inside' || this.state === 'enterTent' || this.state === 'exitTent') {
@@ -482,11 +520,13 @@ export class Raccoon {
       this.vel.set(0, 0, 0);
     }
     this.setState('stunned');
+    return 'tag';
   }
 
   scareNoise() {
     if (!this.active || this.isBoss) return;
-    if (this.state === 'stunned' || this.state === 'playdead') return;
+    if (this.state === 'stunned' || this.state === 'playdead' || this.state === 'hop') return;
+    if (this.species === 'armadillo') { this.startHop(); return; }
     if (this.species === 'possum') { if (this.carrying) this.w.dropLoot(this); this.playDead(3); return; }
     this.scared(true);
   }
@@ -579,8 +619,10 @@ export class Raccoon {
       case 'frozen': {
         stand = 1;
         lookAtPlayer = true;
-        if (this.stateTime > w.loadout.freezeTime) {
-          if (this.def.id === 'scout') this.scared(false);
+        if (this.stateTime > (this.freezeFor || w.loadout.freezeTime)) {
+          const dazzled = this.freezeFor > 0;
+          this.freezeFor = 0;
+          if (this.def.id === 'scout' && !dazzled) this.scared(false);
           else this.setState(this.plan === 'cooler' ? 'approach' : 'sneak');
         }
         break;
@@ -732,13 +774,14 @@ export class Raccoon {
             audio.play('lid', { pos: c.pos, vol: 0.9 });
             this.progress = 0;
             this.stateTime = 0.0001;
+            if (w.popSnakes(this)) { c.lidTarget = 0; this.scared(false); }
           }
         } else {
           sniff = 1;
           this.progress += dt;
           if (this.progress > 0.05 && this.progress - dt <= 0.05) audio.play('crinkle', { pos: c.pos, vol: 0.9 });
           if (this.progress > 0.7) {
-            const amt = Math.min(c.food, this.def.steal);
+            const amt = Math.min(c.food, this.def.steal * w.greed);
             if (amt <= 0) { this.scared(false); break; }
             w.onFoodStolen(this, amt);
             this.carrying = this.def.loot;
@@ -796,6 +839,19 @@ export class Raccoon {
         if (this.stun <= 0) {
           // back on its feet like nothing happened, and right back to the cooler
           this.say('growl', 0.6);
+          this.plan = 'cooler';
+          this.target.copy(this.coolerSpot());
+          this.setState('approach');
+        }
+        break;
+      }
+      case 'hop': {
+        this.speed = 0;
+        lookAtPlayer = true;
+        const k = this.stateTime / HOP_SECONDS;
+        this.pos.y = Math.max(0, Math.sin(Math.min(1, k) * Math.PI) * HOP_HEIGHT);
+        if (k >= 1) {
+          audio.play('thump', { pos: this.pos, vol: 0.7 });
           this.plan = 'cooler';
           this.target.copy(this.coolerSpot());
           this.setState('approach');
@@ -861,7 +917,7 @@ export class Raccoon {
         if (w.playerInTent) w.addNerve(dt * (distPlayer < 1.3 ? 10 : 6.5));
         if (this.stateTime > 5.5) {
           // made off with your trail mix
-          const amt = Math.min(w.cooler.food, 4);
+          const amt = Math.min(w.cooler.food, 4 * w.greed);
           w.onFoodStolen(this, amt);
           this.carrying = 'marshmallows';
           this.carryAmount = amt;
@@ -923,6 +979,7 @@ export class Raccoon {
             this.model.root.visible = true;
             this.resolve = Math.max(this.resolve, 1);
             this.frozeOnce = false;
+            this.shellHits = 0;
             this.investigated = false;
             this.setState('enter');
             this.say(undefined, 0.6);
@@ -951,14 +1008,14 @@ export class Raccoon {
           else this.arriveOpening();
         }
       }
-    } else if (this.state !== 'roof') {
-      this.pos.y = 0;
+    } else if (this.state !== 'roof' && this.state !== 'hop') {
+      this.pos.y = Math.max(0, this.pos.y - dt * 7); // tagged mid-jump: drop back down
     }
 
     // keep out of the tent unless entering
     if (!['enterTent', 'inside', 'exitTent', 'roof', 'climb'].includes(this.state) && this.airborne <= 0) {
       const ax = Math.abs(this.pos.x), az = Math.abs(this.pos.z);
-      const H = LAYOUT.tentHalf + 0.18;
+      const H = TENT_KEEP_OUT;
       if (ax < H && az < H) {
         if (H - ax < H - az) this.pos.x = Math.sign(this.pos.x || 1) * H;
         else this.pos.z = Math.sign(this.pos.z || 1) * H;
@@ -991,7 +1048,9 @@ export class Raccoon {
       lookPitch = -0.15;
     }
     const isStun = this.state === 'stunned' ? 1 : 0;
-    m.animate(dt, t, { speed: this.speed, stand, reach, stun: isStun, tailUp, sniff, lookYaw, lookPitch, crouch, dead: this.state === 'playdead' ? 1 : 0, glide: this.glide && this.airborne > 0 ? 1 : 0 });
+    m.animate(dt, t, { speed: this.speed, stand, reach, stun: isStun, tailUp, sniff, lookYaw, lookPitch, crouch, dead: this.state === 'playdead' ? 1 : 0, glide: this.glide && this.airborne > 0 ? 1 : 0, hop: this.state === 'hop' ? Math.min(1, this.stateTime * 8) : 0 });
+    m.thief.visible = this.carrying !== null && this.active;
+    if (m.thief.visible) m.thief.position.y = 0.95 + Math.sin(t * 7) * 0.06;
     this.speed *= 0.8;
 
     // eyeshine: faint when facing you, blazing when lit
